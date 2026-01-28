@@ -1,0 +1,72 @@
+version: '3.8'
+
+services:
+  # MongoDB Database
+  mongodb:
+    image: mongo:7.0
+    container_name: anonymous-chat-mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - anonymous-chat-network
+    restart: unless-stopped
+
+  # Spring Boot Backend
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.dev
+    container_name: anonymous-chat-backend
+    ports:
+      - "8080:8080"
+    environment:
+      - SPRING_DATA_MONGODB_URI=mongodb://mongodb:27017/anonymous_chat
+      - SPRING_DATA_MONGODB_DATABASE=anonymous_chat
+      - SERVER_PORT=8080
+      - CORS_ALLOWED_ORIGINS=http://localhost:3000,http://${HOST_IP:-localhost}:3000
+      - RECAPTCHA_SECRET_KEY=${RECAPTCHA_SECRET_KEY:-6LeIxAcTAAAAAGG-vFI1TnRWxMZNFuojJ4WifJWe}
+    volumes:
+      - ./backend/src:/app/src:ro
+      - ./backend/pom.xml:/app/pom.xml:ro
+    depends_on:
+      - mongodb
+    networks:
+      - anonymous-chat-network
+    restart: unless-stopped
+
+  # React Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    container_name: anonymous-chat-frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - REACT_APP_API_URL=http://${HOST_IP:-localhost}:8080
+      - REACT_APP_WS_URL=ws://${HOST_IP:-localhost}:8080/ws
+      - REACT_APP_RECAPTCHA_SITE_KEY=6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI
+      - REACT_APP_ENV=development
+      - CHOKIDAR_USEPOLLING=true
+      - WATCHPACK_POLLING=true
+      - WDS_SOCKET_HOST=0.0.0.0
+      - HOST=0.0.0.0
+    volumes:
+      - ./frontend/src:/app/src:ro
+      - ./frontend/public:/app/public:ro
+    depends_on:
+      - backend
+    networks:
+      - anonymous-chat-network
+    stdin_open: true
+    tty: true
+    restart: unless-stopped
+
+networks:
+  anonymous-chat-network:
+    driver: bridge
+
+volumes:
+  mongodb_data:

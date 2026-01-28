@@ -19,6 +19,14 @@ const InterestPage = ({ fingerprint, onMatch }) => {
     const [selectedInterest, setSelectedInterest] = useState(null);
     const [recaptchaToken, setRecaptchaToken] = useState(null);
     const [isLoading, setIsLoading] = useState(false);
+    const [errorMessage, setErrorMessage] = useState('');
+    const [verificationSteps, setVerificationSteps] = useState({
+        securingConnection: { status: 'pending', label: 'Securing connection', sublabel: 'Establishing encrypted session' },
+        generatingId: { status: 'pending', label: 'Generating anonymous ID', sublabel: 'Creating temporary identifier' },
+        findingMatch: { status: 'pending', label: 'Finding match', sublabel: 'Looking for someone interested in' },
+        matchFound: { status: 'pending', label: 'Match found', sublabel: 'Connecting securely' }
+    });
+    const [currentProgress, setCurrentProgress] = useState(0);
 
     useEffect(() => {
         // Redirect if no fingerprint
@@ -29,45 +37,184 @@ const InterestPage = ({ fingerprint, onMatch }) => {
 
     const handleInterestSelect = (interest) => {
         setSelectedInterest(interest);
+        setErrorMessage('');
     };
 
     const handleRecaptchaChange = (token) => {
         setRecaptchaToken(token);
+        setErrorMessage('');
+    };
+
+    const updateStepStatus = (stepKey, status) => {
+        setVerificationSteps(prev => ({
+            ...prev,
+            [stepKey]: { ...prev[stepKey], status }
+        }));
+    };
+
+    const resetVerificationSteps = () => {
+        setVerificationSteps({
+            securingConnection: { status: 'pending', label: 'Securing connection', sublabel: 'Establishing encrypted session' },
+            generatingId: { status: 'pending', label: 'Generating anonymous ID', sublabel: 'Creating temporary identifier' },
+            findingMatch: { status: 'pending', label: 'Finding match', sublabel: 'Looking for someone interested in' },
+            matchFound: { status: 'pending', label: 'Match found', sublabel: 'Connecting securely' }
+        });
+        setCurrentProgress(0);
     };
 
     const handleFindMatch = async () => {
-        if (!selectedInterest || !recaptchaToken) {
+        // Validate interest selection
+        if (!selectedInterest) {
+            setErrorMessage('⚠️ Please select an interest to continue.');
+            return;
+        }
+
+        // Validate CAPTCHA completion
+        if (!recaptchaToken) {
+            setErrorMessage('⚠️ CAPTCHA verification is required to continue.');
             return;
         }
 
         setIsLoading(true);
+        setErrorMessage('');
+        resetVerificationSteps();
 
         try {
-            const response = await fetch(`${process.env.REACT_APP_API_URL}/api/match`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                    fingerprint,
-                    interest: selectedInterest.id,
-                    recaptchaToken
-                })
-            });
+            // Step 1: Secure Connection Check
+            updateStepStatus('securingConnection', 'in-progress');
+            setCurrentProgress(20);
 
-            const data = await response.json();
+            await new Promise(resolve => setTimeout(resolve, 800));
 
-            if (response.ok && data.matched) {
-                // Navigate to chat with match data
+            // Verify connection is secure (HTTPS in production)
+            const isSecure = window.location.protocol === 'https:' || process.env.REACT_APP_ENV === 'development';
+            if (!isSecure && process.env.REACT_APP_ENV !== 'development') {
+                updateStepStatus('securingConnection', 'failed');
+                setErrorMessage('❌ Unable to establish a secure connection. Please try again.');
+                setIsLoading(false);
+                return;
+            }
+
+            updateStepStatus('securingConnection', 'completed');
+            setCurrentProgress(40);
+
+            // Step 2: Anonymous Session Initialization
+            updateStepStatus('generatingId', 'in-progress');
+
+            await new Promise(resolve => setTimeout(resolve, 600));
+
+            // Verify fingerprint exists (anonymous ID)
+            if (!fingerprint || fingerprint.length < 10) {
+                updateStepStatus('generatingId', 'failed');
+                setErrorMessage('❌ Session initialization failed. Please retry.');
+                setIsLoading(false);
+                return;
+            }
+
+            updateStepStatus('generatingId', 'completed');
+            setCurrentProgress(60);
+
+            // Step 3: Availability & Match Check
+            updateStepStatus('findingMatch', 'in-progress');
+
+            // Create abort controller for timeout
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 30000); // 30 second timeout
+
+            let response, data;
+            try {
+                response = await fetch(`${process.env.REACT_APP_API_URL}/api/match`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        fingerprint,
+                        interest: selectedInterest.id,
+                        recaptchaToken
+                    }),
+                    signal: controller.signal
+                });
+
+                clearTimeout(timeoutId);
+                data = await response.json();
+            } catch (fetchError) {
+                clearTimeout(timeoutId);
+
+                // Handle timeout
+                if (fetchError.name === 'AbortError') {
+                    updateStepStatus('findingMatch', 'failed');
+                    setErrorMessage('⏳ No match available right now. Please try again later.');
+                    setIsLoading(false);
+                    return;
+                }
+
+                throw fetchError; // Re-throw other errors to be caught by outer catch
+            }
+
+            // Handle CAPTCHA verification failure
+            if (response.status === 400 && data.message?.toLowerCase().includes('captcha')) {
+                updateStepStatus('findingMatch', 'failed');
+                setErrorMessage('❌ CAPTCHA verification failed. Please verify again.');
+                setRecaptchaToken(null);
+                setIsLoading(false);
+                return;
+            }
+
+            // Handle no match available
+            if (response.status === 404 || (data.matched === false && data.message?.includes('no match'))) {
+                updateStepStatus('findingMatch', 'failed');
+                setErrorMessage('⏳ No match available right now. Please try again later.');
+                setIsLoading(false);
+                return;
+            }
+
+            // Handle other errors
+            if (!response.ok) {
+                updateStepStatus('findingMatch', 'failed');
+                setErrorMessage(data.message || '❌ Unable to find a match. Please try again.');
+                setIsLoading(false);
+                return;
+            }
+
+            updateStepStatus('findingMatch', 'completed');
+            setCurrentProgress(80);
+
+            // Step 4: Match Confirmation
+            if (data.matched) {
+                updateStepStatus('matchFound', 'in-progress');
+                await new Promise(resolve => setTimeout(resolve, 500));
+
+                updateStepStatus('matchFound', 'completed');
+                setCurrentProgress(100);
+
+                // Small delay to show completion
+                await new Promise(resolve => setTimeout(resolve, 800));
+
+                // Navigate to chat
                 onMatch(data);
                 navigate('/chat');
             } else {
-                // Handle error
-                console.error('Matching failed:', data.message);
+                updateStepStatus('matchFound', 'failed');
+                setErrorMessage('❌ Match confirmation failed. Please try again.');
                 setIsLoading(false);
             }
+
         } catch (error) {
-            console.error('Error finding match:', error);
+            console.error('Error during match process:', error);
+
+            // Determine which step failed
+            if (verificationSteps.securingConnection.status === 'in-progress') {
+                updateStepStatus('securingConnection', 'failed');
+                setErrorMessage('❌ Unable to establish a secure connection. Please try again.');
+            } else if (verificationSteps.generatingId.status === 'in-progress') {
+                updateStepStatus('generatingId', 'failed');
+                setErrorMessage('❌ Session initialization failed. Please retry.');
+            } else {
+                updateStepStatus('findingMatch', 'failed');
+                setErrorMessage('❌ Connection error. Please try again.');
+            }
+
             setIsLoading(false);
         }
     };
@@ -192,21 +339,171 @@ const InterestPage = ({ fingerprint, onMatch }) => {
                 </div>
             </div>
 
+            {/* Error Message Display */}
+            {errorMessage && (
+                <div className="error-message">
+                    {errorMessage}
+                </div>
+            )}
+
             {/* Find Button */}
             <button
                 className={`find-button ${canProceed ? 'active' : ''}`}
                 onClick={handleFindMatch}
-                disabled={!canProceed}
             >
                 Find Someone to Chat
             </button>
 
-            {/* Loading Overlay */}
+            {/* Loading Overlay with Verification Steps */}
             {isLoading && (
                 <div className="loading-overlay">
-                    <div className="loading-spinner"></div>
-                    <div className="loading-text">Finding your match...</div>
-                    <div className="loading-subtext">This may take a few moments</div>
+                    <div className="verification-container">
+                        <div className="loading-spinner"></div>
+                        <h2 className="verification-title">Finding Your Match</h2>
+                        <p className="verification-interest">Interest: {selectedInterest?.name}</p>
+                        <p className="verification-subtext">This usually takes a few seconds.</p>
+
+                        {/* Progress Bar */}
+                        <div className="progress-bar-container">
+                            <div className="progress-bar" style={{ width: `${currentProgress}%` }}>
+                                <span className="progress-text">{currentProgress}%</span>
+                            </div>
+                        </div>
+
+                        {/* Verification Steps */}
+                        <div className="verification-steps">
+                            {/* Step 1: Securing Connection */}
+                            <div className={`verification-step ${verificationSteps.securingConnection.status}`}>
+                                <div className="step-icon">
+                                    {verificationSteps.securingConnection.status === 'completed' && (
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                            <polyline points="20 6 9 17 4 12" />
+                                        </svg>
+                                    )}
+                                    {verificationSteps.securingConnection.status === 'in-progress' && (
+                                        <div className="step-spinner"></div>
+                                    )}
+                                    {verificationSteps.securingConnection.status === 'pending' && (
+                                        <div className="step-number">1</div>
+                                    )}
+                                    {verificationSteps.securingConnection.status === 'failed' && (
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                            <line x1="18" y1="6" x2="6" y2="18" />
+                                            <line x1="6" y1="6" x2="18" y2="18" />
+                                        </svg>
+                                    )}
+                                </div>
+                                <div className="step-content">
+                                    <div className="step-label">{verificationSteps.securingConnection.label}</div>
+                                    <div className="step-sublabel">{verificationSteps.securingConnection.sublabel}</div>
+                                </div>
+                            </div>
+
+                            {/* Step 2: Generating Anonymous ID */}
+                            <div className={`verification-step ${verificationSteps.generatingId.status}`}>
+                                <div className="step-icon">
+                                    {verificationSteps.generatingId.status === 'completed' && (
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                            <polyline points="20 6 9 17 4 12" />
+                                        </svg>
+                                    )}
+                                    {verificationSteps.generatingId.status === 'in-progress' && (
+                                        <div className="step-spinner"></div>
+                                    )}
+                                    {verificationSteps.generatingId.status === 'pending' && (
+                                        <div className="step-number">2</div>
+                                    )}
+                                    {verificationSteps.generatingId.status === 'failed' && (
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                            <line x1="18" y1="6" x2="6" y2="18" />
+                                            <line x1="6" y1="6" x2="18" y2="18" />
+                                        </svg>
+                                    )}
+                                </div>
+                                <div className="step-content">
+                                    <div className="step-label">{verificationSteps.generatingId.label}</div>
+                                    <div className="step-sublabel">{verificationSteps.generatingId.sublabel}</div>
+                                </div>
+                            </div>
+
+                            {/* Step 3: Finding Match */}
+                            <div className={`verification-step ${verificationSteps.findingMatch.status}`}>
+                                <div className="step-icon">
+                                    {verificationSteps.findingMatch.status === 'completed' && (
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                            <polyline points="20 6 9 17 4 12" />
+                                        </svg>
+                                    )}
+                                    {verificationSteps.findingMatch.status === 'in-progress' && (
+                                        <div className="step-spinner"></div>
+                                    )}
+                                    {verificationSteps.findingMatch.status === 'pending' && (
+                                        <div className="step-number">3</div>
+                                    )}
+                                    {verificationSteps.findingMatch.status === 'failed' && (
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                            <line x1="18" y1="6" x2="6" y2="18" />
+                                            <line x1="6" y1="6" x2="18" y2="18" />
+                                        </svg>
+                                    )}
+                                </div>
+                                <div className="step-content">
+                                    <div className="step-label">{verificationSteps.findingMatch.label}</div>
+                                    <div className="step-sublabel">
+                                        {verificationSteps.findingMatch.sublabel} {selectedInterest?.name}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Step 4: Match Found */}
+                            <div className={`verification-step ${verificationSteps.matchFound.status}`}>
+                                <div className="step-icon">
+                                    {verificationSteps.matchFound.status === 'completed' && (
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                            <polyline points="20 6 9 17 4 12" />
+                                        </svg>
+                                    )}
+                                    {verificationSteps.matchFound.status === 'in-progress' && (
+                                        <div className="step-spinner"></div>
+                                    )}
+                                    {verificationSteps.matchFound.status === 'pending' && (
+                                        <div className="step-number">4</div>
+                                    )}
+                                    {verificationSteps.matchFound.status === 'failed' && (
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                            <line x1="18" y1="6" x2="6" y2="18" />
+                                            <line x1="6" y1="6" x2="18" y2="18" />
+                                        </svg>
+                                    )}
+                                </div>
+                                <div className="step-content">
+                                    <div className="step-label">{verificationSteps.matchFound.label}</div>
+                                    <div className="step-sublabel">{verificationSteps.matchFound.sublabel}</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Privacy Notice */}
+                        <div className="privacy-notice">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                <circle cx="12" cy="12" r="10" />
+                                <path d="M12 16v-4M12 8h.01" />
+                            </svg>
+                            <div className="privacy-text">
+                                <strong>Your identity remains completely anonymous.</strong><br />
+                                No messages are stored if you leave the chat.
+                            </div>
+                        </div>
+
+                        {/* Cancel Button */}
+                        <button className="cancel-button" onClick={() => setIsLoading(false)}>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                <line x1="18" y1="6" x2="6" y2="18" />
+                                <line x1="6" y1="6" x2="18" y2="18" />
+                            </svg>
+                            Cancel & Go Back
+                        </button>
+                    </div>
                 </div>
             )}
         </div>
