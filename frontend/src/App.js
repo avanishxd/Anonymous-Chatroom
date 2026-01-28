@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
 import { generateDeviceFingerprint } from "./utils/fingerprint";
+import LandingPage from "./pages/LandingPage";
 import InterestPage from "./pages/InterestPage";
 import ChatPage from "./pages/ChatPage";
 
@@ -38,6 +39,10 @@ function App() {
       <Routes>
         <Route
           path="/"
+          element={<LandingPage />}
+        />
+        <Route
+          path="/interests"
           element={
             <InterestPage
               fingerprint={deviceHash}
