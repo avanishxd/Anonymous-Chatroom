@@ -152,26 +152,16 @@ const InterestPage = ({ fingerprint, onMatch }) => {
                 throw fetchError; // Re-throw other errors to be caught by outer catch
             }
 
-            // Handle CAPTCHA verification failure
-            if (response.status === 400 && data.message?.toLowerCase().includes('captcha')) {
-                updateStepStatus('findingMatch', 'failed');
-                setErrorMessage('❌ CAPTCHA verification failed. Please verify again.');
-                setRecaptchaToken(null);
-                setIsLoading(false);
-                return;
-            }
-
-            // Handle no match available
-            if (response.status === 404 || (data.matched === false && data.message?.includes('no match'))) {
-                updateStepStatus('findingMatch', 'failed');
-                setErrorMessage('⏳ No match available right now. Please try again later.');
-                setIsLoading(false);
-                return;
-            }
-
             // Handle other errors
             if (!response.ok) {
                 updateStepStatus('findingMatch', 'failed');
+
+                // If the user already has a session, redirect to blocked page
+                if (data.message?.toLowerCase().includes('blocked') || data.message?.toLowerCase().includes('active session')) {
+                    navigate('/blocked');
+                    return;
+                }
+
                 setErrorMessage(data.message || '❌ Unable to find a match. Please try again.');
                 setIsLoading(false);
                 return;
@@ -212,7 +202,7 @@ const InterestPage = ({ fingerprint, onMatch }) => {
                 setErrorMessage('❌ Session initialization failed. Please retry.');
             } else {
                 updateStepStatus('findingMatch', 'failed');
-                setErrorMessage('❌ Connection error. Please try again.');
+                setErrorMessage(`❌ Connection error: ${error.message}. Please ensure the backend is running.`);
             }
 
             setIsLoading(false);
