@@ -79,7 +79,10 @@ function App() {
         <Route
           path="/chat"
           element={
-            <ChatPage matchData={matchData} />
+            <ChatPage
+              matchData={matchData}
+              fingerprint={deviceHash}
+            />
           }
         />
         <Route path="/blocked" element={<BlockedPage />} />
