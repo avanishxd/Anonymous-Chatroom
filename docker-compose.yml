@@ -78,26 +78,7 @@ services:
       - anonymous-chat-network
     restart: unless-stopped
 
-  # React Frontend (Nginx Served)
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-      args:
-        # Empty API URL => runtime getApiBase() uses window.location.origin (Nginx proxies /api and /ws on port 80)
-        - REACT_APP_API_URL=
-        - REACT_APP_RECAPTCHA_SITE_KEY=${RECAPTCHA_SITE_KEY:-6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI}
-        - REACT_APP_HOST_IP=${HOST_IP}
-    container_name: anonymous-chat-frontend
-    ports:
-      - "80:80"
-    env_file:
-      - .env
-    depends_on:
-      - backend
-    networks:
-      - anonymous-chat-network
-    restart: unless-stopped
+
 
 networks:
   anonymous-chat-network:
