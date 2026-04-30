@@ -16,7 +16,7 @@ services:
     image: redis:7.0-alpine
     container_name: anonymous-chat-redis
     ports:
-      - "6379:6379"
+      - "6380:6379"
     command: redis-server --appendonly yes
     networks:
       - anonymous-chat-network
