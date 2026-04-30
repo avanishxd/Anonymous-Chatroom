@@ -10,11 +10,19 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @Builder
 public class ChatMessage {
+    /** Server-assigned id for CHAT messages (used to attach reputation updates). */
+    private String id;
     private MessageType type;
     private String content;
     private String sender;
     private String roomId;
     private long timestamp;
+    /** Filled asynchronously in clients when behavior-analysis events arrive. */
+    private Double toxicityScore;
+    private String sentiment;
+    private String intent;
+    private Double confidence;
+    private java.util.List<String> flags;
 
     public enum MessageType {
         CHAT,

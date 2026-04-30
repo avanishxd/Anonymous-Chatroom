@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import ReCAPTCHA from 'react-google-recaptcha';
+import { getApiBase } from '../utils/apiBase';
 import './InterestPage.css';
 
 const INTERESTS = [
@@ -87,8 +88,18 @@ const InterestPage = ({ fingerprint, onMatch }) => {
             await new Promise(resolve => setTimeout(resolve, 800));
 
             // Verify connection is secure (HTTPS in production)
-            const isSecure = window.location.protocol === 'https:' || process.env.REACT_APP_ENV === 'development';
-            if (!isSecure && process.env.REACT_APP_ENV !== 'development') {
+            const hostIp = process.env.REACT_APP_HOST_IP;
+            const hn = window.location.hostname;
+            const isPrivateLan =
+                /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(hn);
+            const isLocal =
+                hn === 'localhost' ||
+                hn === '127.0.0.1' ||
+                hn === hostIp ||
+                isPrivateLan;
+            const isSecure = window.location.protocol === 'https:' || isLocal;
+            
+            if (!isSecure) {
                 updateStepStatus('securingConnection', 'failed');
                 setErrorMessage('❌ Unable to establish a secure connection. Please try again.');
                 setIsLoading(false);
@@ -123,7 +134,7 @@ const InterestPage = ({ fingerprint, onMatch }) => {
 
             let response, data;
             try {
-                response = await fetch(`${process.env.REACT_APP_API_URL}/api/match`, {
+                response = await fetch(`${getApiBase()}/api/match`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',

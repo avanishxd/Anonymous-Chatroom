@@ -4,16 +4,17 @@ import { Client } from '@stomp/stompjs';
 import SockJS from 'sockjs-client';
 import { Send, LogOut, User, MessageSquare, Shield } from 'lucide-react';
 import './ChatPage.css';
+import { getApiBase } from '../utils/apiBase';
 
-const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:8080';
-
-const ChatPage = ({ matchData, fingerprint }) => {
+const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
     const navigate = useNavigate();
     const [messages, setMessages] = useState([]);
     const [messageInput, setMessageInput] = useState('');
     const [connected, setConnected] = useState(false);
     const stompClient = useRef(null);
     const messagesEndRef = useRef(null);
+    /** AI moderation may arrive before the CHAT row is appended; stash and merge when the message appears. */
+    const pendingAnalysisRef = useRef({});
 
     const scrollToBottom = () => {
         messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -28,9 +29,13 @@ const ChatPage = ({ matchData, fingerprint }) => {
     useEffect(() => {
         if (!matchData || !fingerprint) return;
 
-        const socket = new SockJS(`${API_URL}/ws`);
+        const apiBase = getApiBase();
+        const socket = new SockJS(`${apiBase}/ws`);
         const client = new Client({
             webSocketFactory: () => socket,
+            connectHeaders: {
+                sessionToken: sessionToken
+            },
             debug: (str) => {
                 console.log(str);
             },
@@ -39,14 +44,70 @@ const ChatPage = ({ matchData, fingerprint }) => {
             heartbeatOutgoing: 4000,
         });
 
-        client.onConnect = (frame) => {
+        client.onConnect = async (frame) => {
             setConnected(true);
             console.log('Connected: ' + frame);
 
-            // Subscribe to the room
+            // Fetch chat history from Redis (supports reconnection within TTL window)
+            try {
+                const historyResponse = await fetch(`${apiBase}/api/chat/history/${matchData.roomId}`, {
+                    headers: {
+                        'X-Session-Token': sessionToken
+                    }
+                });
+                if (historyResponse.ok) {
+                    const history = await historyResponse.json();
+                    if (history.length > 0) {
+                        setMessages(history);
+                        console.log(`Loaded ${history.length} messages from history`);
+                    }
+                }
+            } catch (err) {
+                console.error('Failed to load chat history:', err);
+            }
+
+            // Subscribe to live messages
             client.subscribe(`/topic/room/${matchData.roomId}`, (message) => {
                 const receivedMessage = JSON.parse(message.body);
-                setMessages((prev) => [...prev, receivedMessage]);
+                setMessages((prev) => {
+                    let msg = receivedMessage;
+                    const pend = pendingAnalysisRef.current[msg.id];
+                    if (pend) {
+                        msg = {
+                            ...msg,
+                            toxicityScore: pend.toxicity_score,
+                            sentiment: pend.sentiment,
+                            intent: pend.intent,
+                            confidence: pend.confidence,
+                            flags: pend.flags,
+                        };
+                        delete pendingAnalysisRef.current[msg.id];
+                    }
+                    return [...prev, msg];
+                });
+            });
+
+            client.subscribe(`/topic/room/${matchData.roomId}/reputation`, (message) => {
+                const p = JSON.parse(message.body);
+                setMessages((prev) => {
+                    const idx = prev.findIndex((m) => m.id === p.messageId);
+                    if (idx === -1) {
+                        pendingAnalysisRef.current[p.messageId] = p;
+                        return prev;
+                    }
+                    return prev.map((m) =>
+                        m.id === p.messageId
+                            ? {
+                                ...m,
+                                toxicityScore: p.toxicity_score,
+                                sentiment: p.sentiment,
+                                intent: p.intent,
+                                confidence: p.confidence,
+                                flags: p.flags,
+                            }
+                            : m
+                    );
+                });
             });
 
             // Notify others that we've joined
@@ -73,7 +134,7 @@ const ChatPage = ({ matchData, fingerprint }) => {
                 stompClient.current.deactivate();
             }
         };
-    }, [matchData, fingerprint]);
+    }, [matchData, fingerprint, sessionToken]);
 
     const handleSendMessage = (e) => {
         e.preventDefault();
@@ -96,7 +157,7 @@ const ChatPage = ({ matchData, fingerprint }) => {
     const handleLeaveChat = async () => {
         try {
             // Notify backend that session is ending
-            await fetch(`${API_URL}/api/leave`, {
+            await fetch(`${getApiBase()}/api/leave`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ fingerprint })
@@ -104,6 +165,8 @@ const ChatPage = ({ matchData, fingerprint }) => {
         } catch (error) {
             console.error("Error leaving session:", error);
         }
+        // Clear matchData from sessionStorage
+        if (onLeave) onLeave();
         navigate('/');
     };
 
@@ -152,22 +215,32 @@ const ChatPage = ({ matchData, fingerprint }) => {
                     {messages.map((msg, index) => {
                         if (msg.type === 'JOIN') {
                             return (
-                                <div key={index} className="system-message">
+                                <div key={msg.id || `join-${index}`} className="system-message">
                                     <span>{msg.sender === fingerprint ? 'You joined the chat' : 'Partner joined the chat'}</span>
                                 </div>
                             );
                         }
                         if (msg.type === 'LEAVE') {
                             return (
-                                <div key={index} className="system-message">
+                                <div key={msg.id || `leave-${index}`} className="system-message">
                                     <span>Partner has left the chat</span>
                                 </div>
                             );
                         }
 
                         const isMe = msg.sender === fingerprint;
+                        const behavior =
+                            msg.toxicityScore !== undefined && msg.toxicityScore !== null ? (
+                                <span
+                                    className="reputation-chip"
+                                    data-score={msg.toxicityScore >= 0.8 ? "toxic" : msg.toxicityScore >= 0.4 ? "risky" : "safe"}
+                                    title={`intent: ${msg.intent || 'neutral'} | sentiment: ${msg.sentiment || 'neutral'}`}
+                                >
+                                    {`${Math.round(msg.toxicityScore * 100)}% toxic`}
+                                </span>
+                            ) : null;
                         return (
-                            <div key={index} className={`message-wrapper ${isMe ? 'mine' : 'theirs'}`}>
+                            <div key={msg.id || `msg-${index}-${msg.timestamp}`} className={`message-wrapper ${isMe ? 'mine' : 'theirs'}`}>
                                 {!isMe && (
                                     <div className="avatar partner-avatar">
                                         <User size={16} />
@@ -177,9 +250,12 @@ const ChatPage = ({ matchData, fingerprint }) => {
                                     <div className="message-bubble">
                                         {msg.content}
                                     </div>
-                                    <span className="message-time">
-                                        {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                                    </span>
+                                    <div className="message-meta-row">
+                                        <span className="message-time">
+                                            {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                        </span>
+                                        {behavior}
+                                    </div>
                                 </div>
                                 {isMe && (
                                     <div className="avatar my-avatar">

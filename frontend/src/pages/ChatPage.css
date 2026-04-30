@@ -316,6 +316,41 @@
     }
 }
 
+/* Message reputation (live score from reputation-service via backend STOMP) */
+.message-meta-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+}
+
+.reputation-chip {
+    font-size: 0.7rem;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    letter-spacing: 0.02em;
+}
+
+.reputation-chip[data-score="safe"] {
+    background: rgba(34, 197, 94, 0.25);
+    color: #86efac;
+    border: 1px solid rgba(34, 197, 94, 0.4);
+}
+
+.reputation-chip[data-score="risky"] {
+    background: rgba(251, 146, 60, 0.15);
+    color: #fdba74;
+    border: 1px solid rgba(251, 146, 60, 0.35);
+}
+
+.reputation-chip[data-score="toxic"] {
+    background: rgba(239, 68, 68, 0.2);
+    color: #fca5a5;
+    border: 1px solid rgba(239, 68, 68, 0.4);
+}
+
 /* Scrollbar */
 .messages-area::-webkit-scrollbar {
     width: 6px;

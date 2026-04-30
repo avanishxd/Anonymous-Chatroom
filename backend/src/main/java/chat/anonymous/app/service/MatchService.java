@@ -2,148 +2,412 @@ package chat.anonymous.app.service;
 
 import chat.anonymous.app.dto.MatchRequest;
 import chat.anonymous.app.dto.MatchResponse;
+import chat.anonymous.app.event.ChatEndedEvent;
+import chat.anonymous.app.event.RapidDisconnectEvent;
+import chat.anonymous.app.event.UserConnectedEvent;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.redis.connection.Message;
+import org.springframework.data.redis.connection.MessageListener;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.listener.ChannelTopic;
+import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.stereotype.Service;
 import org.springframework.web.context.request.async.DeferredResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
-import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 @Service
 public class MatchService {
 
     private static final Logger logger = LoggerFactory.getLogger(MatchService.class);
 
-    // Queue of users waiting for a match, grouped by interest
-    private final Map<String, Queue<WaitingUser>> waitingQueues = new ConcurrentHashMap<>();
+    @Autowired
+    private StringRedisTemplate redisTemplate;
 
-    // Set of fingerprints that are currently in queue OR in an active session
-    // This prevents the same device from opening multiple tabs
-    private final Set<String> activeFingerprints = ConcurrentHashMap.newKeySet();
+    @Autowired
+    private ObjectMapper objectMapper;
 
-    // Map of fingerprint -> sessionId for active chat sessions
-    private final Map<String, String> activeSessions = new ConcurrentHashMap<>();
+    @Autowired
+    private RedisMessageListenerContainer redisMessageListenerContainer;
 
-    private static class WaitingUser {
-        final String fingerprint;
-        final String interest;
-        final DeferredResult<MatchResponse> result;
+    @Autowired
+    private ApplicationEventPublisher eventPublisher;
 
-        public WaitingUser(String fingerprint, String interest, DeferredResult<MatchResponse> result) {
+    @Autowired
+    private ReputationEngineService reputationEngineService;
+
+    // We still keep local DeferredResults because HTTP long-polling holds a thread on this specific server instance
+    private final Map<String, DeferredResult<MatchResponse>> pendingRequests = new ConcurrentHashMap<>();
+
+    private static final String QUEUE_PREFIX = "queue:interest:";
+    private static final String INTEREST_REGISTRY_KEY = "queue:interest:registry";
+    private static final String ROOM_KEY_PREFIX = "room:";
+    private static final String PRESENCE_KEY_PREFIX = "presence:";
+    private static final String MATCH_TIME_PREFIX = "match_time:";
+    private static final String PENDING_PRESENCE_VALUE = "pending";
+    private static final long PENDING_PRESENCE_TTL_SECONDS = 45L;
+    private static final long RAPID_DISCONNECT_THRESHOLD_MS = 30_000L;
+    private static final String MATCH_CHANNEL = "match_events";
+    private static final int BLOCK_POP_TIMEOUT_SECONDS = 5;
+    private static final int SECOND_USER_WAIT_SECONDS = 3;
+    private final ExecutorService matchmakingWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "redis-matchmaking-worker");
+        t.setDaemon(true);
+        return t;
+    });
+    private volatile boolean workerRunning = true;
+
+    @Value("${app.session.timeout-minutes:30}")
+    private long sessionTimeoutMinutes;
+
+    @PostConstruct
+    public void init() {
+        redisMessageListenerContainer.addMessageListener(new MessageListener() {
+            @Override
+            public void onMessage(Message message, byte[] pattern) {
+                try {
+                    String body = new String(message.getBody());
+                    MatchEvent event = objectMapper.readValue(body, MatchEvent.class);
+                    // If we hold the long-poll connection for either user, resolve it
+                    resolveMatch(event.user1, new MatchResponse(true, event.roomId, "Match found! Connecting..."));
+                    resolveMatch(event.user2, new MatchResponse(true, event.roomId, "Match found! Connecting..."));
+                } catch (Exception e) {
+                    logger.error("Failed to process match event", e);
+                }
+            }
+        }, new ChannelTopic(MATCH_CHANNEL));
+
+        matchmakingWorker.submit(this::runBlockingMatchConsumer);
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        workerRunning = false;
+        matchmakingWorker.shutdownNow();
+    }
+
+    public static class QueueEntry {
+        public String fingerprint;
+        public int trustScore;
+        public long timestamp;
+
+        public QueueEntry() {}
+
+        public QueueEntry(String fingerprint, int trustScore, long timestamp) {
             this.fingerprint = fingerprint;
-            this.interest = interest;
-            this.result = result;
+            this.trustScore = trustScore;
+            this.timestamp = timestamp;
+        }
+    }
+
+    public static class MatchEvent {
+        public String user1;
+        public String user2;
+        public String roomId;
+        public MatchEvent(){}
+        public MatchEvent(String u1, String u2, String r) {
+            this.user1 = u1; this.user2 = u2; this.roomId = r;
         }
     }
 
     public void findMatch(MatchRequest request, DeferredResult<MatchResponse> deferredResult) {
-        String interest = request.getInterest();
+        String interest = request.getInterest() != null ? request.getInterest().toLowerCase() : "general";
         String fingerprint = request.getFingerprint();
 
-        logger.info("Match request received - Interest: {}, Fingerprint: {}", interest,
-                fingerprint.substring(0, 8) + "...");
-
-        // CRITICAL: Check if this device is already active (in queue or in a session)
-        if (activeFingerprints.contains(fingerprint)) {
-            logger.warn("BLOCKED: Device {} already has an active session or is in queue",
-                    fingerprint.substring(0, 8) + "...");
+        if (!reservePresence(fingerprint)) {
             deferredResult.setResult(new MatchResponse(false, null,
                     "BLOCKED: You already have an active session. Please close other tabs or leave the current chat."));
             return;
         }
 
-        // Mark this fingerprint as active
-        activeFingerprints.add(fingerprint);
-        logger.info("[SESSION] Fingerprint {} registered as ACTIVE", fingerprint.substring(0, 8));
+        pendingRequests.put(fingerprint, deferredResult);
 
-        // Get or create the queue for this interest
-        Queue<WaitingUser> queue = waitingQueues.computeIfAbsent(interest, k -> new ConcurrentLinkedQueue<>());
-
-        // Try to find a match from the queue
-        WaitingUser matchedUser = null;
-        while ((matchedUser = queue.poll()) != null) {
-            // Skip expired or already completed requests
-            if (matchedUser.result.isSetOrExpired()) {
-                logger.debug("[QUEUE] Skipping expired user: {}", matchedUser.fingerprint.substring(0, 8));
-                activeFingerprints.remove(matchedUser.fingerprint);
-                continue;
-            }
-            // Skip if somehow same fingerprint (shouldn't happen with our check above)
-            if (matchedUser.fingerprint.equals(fingerprint)) {
-                logger.warn("[QUEUE] Self-match attempt detected for {}", fingerprint.substring(0, 8));
-                continue;
-            }
-            // Found a valid match
-            break;
+        // Push to Redis Queue
+        try {
+            int trustScore = reputationEngineService.getTrustScore(fingerprint);
+            QueueEntry entry = new QueueEntry(fingerprint, trustScore, System.currentTimeMillis());
+            String jsonEntry = objectMapper.writeValueAsString(entry);
+            String queueKey = getQueueKey(interest);
+            redisTemplate.opsForSet().add(INTEREST_REGISTRY_KEY, interest);
+            // LPUSH + BRPOP keeps FIFO semantics for waiting users.
+            redisTemplate.opsForList().leftPush(queueKey, jsonEntry);
+            logger.info("[REDIS QUEUE] Added {} to {} with trustScore={}", fingerprint, interest, trustScore);
+        } catch (JsonProcessingException e) {
+            logger.error("Failed to serialize queue entry", e);
+            deferredResult.setResult(new MatchResponse(false, null, "Internal server error during matchmaking."));
+            releasePresence(fingerprint);
+            pendingRequests.remove(fingerprint);
+            return;
         }
 
-        if (matchedUser != null) {
-            // MATCH FOUND!
+        // Handle timeouts/cancellations
+        deferredResult.onTimeout(() -> {
+            releasePresence(fingerprint);
+            pendingRequests.remove(fingerprint);
+            deferredResult.setResult(new MatchResponse(false, null, "No match found. Please try again."));
+        });
+        
+        deferredResult.onCompletion(() -> {
+            pendingRequests.remove(fingerprint);
+        });
+    }
+
+    private void runBlockingMatchConsumer() {
+        while (workerRunning && !Thread.currentThread().isInterrupted()) {
+            try {
+                Set<String> interests = redisTemplate.opsForSet().members(INTEREST_REGISTRY_KEY);
+                if (interests == null || interests.isEmpty()) {
+                    TimeUnit.SECONDS.sleep(1);
+                    continue;
+                }
+
+                List<byte[]> queueKeyBytes = new ArrayList<>();
+                for (String interest : interests) {
+                    queueKeyBytes.add(getQueueKey(interest).getBytes(StandardCharsets.UTF_8));
+                }
+
+                List<byte[]> keyAndUser = redisTemplate.execute((RedisCallback<List<byte[]>>) connection -> connection.bRPop(
+                        BLOCK_POP_TIMEOUT_SECONDS,
+                        queueKeyBytes.toArray(new byte[0][])
+                ));
+
+                if (keyAndUser == null || keyAndUser.size() < 2) {
+                    continue;
+                }
+
+                String queueKey = new String(keyAndUser.get(0), StandardCharsets.UTF_8);
+                String user1Json = new String(keyAndUser.get(1), StandardCharsets.UTF_8);
+                matchUsersFromQueue(queueKey, user1Json);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                logger.info("Matchmaking worker interrupted, shutting down.");
+            } catch (Exception e) {
+                logger.error("Error in blocking matchmaking consumer", e);
+            }
+        }
+    }
+
+    private void matchUsersFromQueue(String queueKey, String user1Json) {
+        try {
+            QueueEntry entry1 = objectMapper.readValue(user1Json, QueueEntry.class);
+            QueueEntry entry2 = popCompatibleCandidate(queueKey, entry1);
+
+            if (entry2 == null) {
+                // Could not find compatible user now, put first back to wait.
+                redisTemplate.opsForList().rightPush(queueKey, user1Json);
+                return;
+            }
+
+            // Create match
             String roomId = UUID.randomUUID().toString();
-            logger.info("[MATCH] SUCCESS! Room: {} | Partners: {} <-> {}",
-                    roomId,
-                    fingerprint.substring(0, 8),
-                    matchedUser.fingerprint.substring(0, 8));
+            String roomPayload = objectMapper.writeValueAsString(List.of(entry1.fingerprint, entry2.fingerprint));
+            redisTemplate.opsForValue().set(ROOM_KEY_PREFIX + roomId, roomPayload, sessionTimeoutMinutes, TimeUnit.MINUTES);
 
-            MatchResponse response = new MatchResponse(true, roomId, "Match found! Connecting...");
+            // Publish match event so the specific server holding the connection can resolve it
+            MatchEvent event = new MatchEvent(entry1.fingerprint, entry2.fingerprint, roomId);
+            redisTemplate.convertAndSend(MATCH_CHANNEL, objectMapper.writeValueAsString(event));
 
-            // Record both users as being in this session
-            activeSessions.put(fingerprint, roomId);
-            activeSessions.put(matchedUser.fingerprint, roomId);
+            markMatched(entry1.fingerprint, roomId);
+            markMatched(entry2.fingerprint, roomId);
 
-            // Complete both requests
-            matchedUser.result.setResult(response);
-            deferredResult.setResult(response);
+            eventPublisher.publishEvent(new UserConnectedEvent(roomId, entry1.fingerprint, System.currentTimeMillis()));
+            eventPublisher.publishEvent(new UserConnectedEvent(roomId, entry2.fingerprint, System.currentTimeMillis()));
 
-        } else {
-            // NO MATCH YET - Add to queue and wait
-            logger.info("[QUEUE] No match for {} in {}, waiting 30s...",
-                    fingerprint.substring(0, 8), interest);
-
-            WaitingUser waitingUser = new WaitingUser(fingerprint, interest, deferredResult);
-            queue.add(waitingUser);
-
-            // Handle timeout - release the fingerprint
-            deferredResult.onTimeout(() -> {
-                logger.info("[TIMEOUT] Device {} released from queue", fingerprint.substring(0, 8));
-                queue.remove(waitingUser);
-                activeFingerprints.remove(fingerprint);
-                deferredResult.setResult(new MatchResponse(false, null, "No match found. Please try again."));
-            });
-
-            // Handle completion/cancellation - cleanup
-            deferredResult.onCompletion(() -> {
-                queue.remove(waitingUser);
-            });
+            logger.info("[REDIS MATCH] Room: {} | {} <-> {}", roomId, entry1.fingerprint, entry2.fingerprint);
+        } catch (Exception e) {
+            logger.error("Error during Redis matchmaking worker execution", e);
+            if (user1Json != null) {
+                redisTemplate.opsForList().rightPush(queueKey, user1Json);
+            }
         }
     }
 
+    private QueueEntry popCompatibleCandidate(String queueKey, QueueEntry entry1) {
+        final int maxAttempts = 5;
+        ReputationEngineService.TrustBucket bucket1 = reputationEngineService.bucketFor(entry1.trustScore);
+        boolean shadowBanned = bucket1 == ReputationEngineService.TrustBucket.LOW;
+
+        List<String> deferredCandidates = new ArrayList<>();
+        QueueEntry bestCandidate = null;
+        String bestCandidateJson = null;
+        double bestScore = -1;
+
+        try {
+            for (int attempt = 0; attempt < maxAttempts; attempt++) {
+                String user2Json = redisTemplate.opsForList().rightPop(queueKey, SECOND_USER_WAIT_SECONDS, TimeUnit.SECONDS);
+                if (user2Json == null) {
+                    continue;
+                }
+
+                QueueEntry candidate = objectMapper.readValue(user2Json, QueueEntry.class);
+
+                // Prevent self-matching (ghost entries from timeouts)
+                if (candidate.fingerprint.equals(entry1.fingerprint)) {
+                    continue; // Drop the ghost entry permanently
+                }
+
+                ReputationEngineService.TrustBucket bucket2 = reputationEngineService.bucketFor(candidate.trustScore);
+
+                // Shadow ban: LOW users can ONLY match with LOW users.
+                if ((shadowBanned || bucket2 == ReputationEngineService.TrustBucket.LOW) && bucket1 != bucket2) {
+                    deferredCandidates.add(user2Json);
+                    continue;
+                }
+
+                // Normal matching: same bucket or adjacent bucket allowed.
+                if (!isBucketCompatible(bucket1, bucket2)) {
+                    deferredCandidates.add(user2Json);
+                    continue;
+                }
+
+                double score = computeMatchScore(entry1, candidate);
+                if (score > bestScore) {
+                    if (bestCandidateJson != null) {
+                        deferredCandidates.add(bestCandidateJson);
+                    }
+                    bestCandidate = candidate;
+                    bestCandidateJson = user2Json;
+                    bestScore = score;
+                } else {
+                    deferredCandidates.add(user2Json);
+                }
+            }
+        } catch (Exception ex) {
+            logger.error("Failed while evaluating trust-compatible candidate", ex);
+        }
+
+        requeueDeferred(queueKey, deferredCandidates);
+        return bestCandidate;
+    }
+
     /**
-     * Called when a user leaves a chat session.
-     * Releases their fingerprint so they can start a new session.
+     * Same bucket always compatible; adjacent buckets (LOW↔MEDIUM, MEDIUM↔HIGH) accepted as fallback.
      */
+    private boolean isBucketCompatible(ReputationEngineService.TrustBucket b1, ReputationEngineService.TrustBucket b2) {
+        if (b1 == b2) return true;
+        return Math.abs(b1.ordinal() - b2.ordinal()) <= 1;
+    }
+
+    /**
+     * MatchScore = 0.5 * interestSimilarity + 0.3 * trustSimilarity + 0.2 * latencyScore
+     * interestSimilarity is always 1.0 (same queue = same interest).
+     */
+    private double computeMatchScore(QueueEntry entry1, QueueEntry candidate) {
+        double trustSimilarity = 1.0 - (Math.abs(entry1.trustScore - candidate.trustScore) / 100.0);
+        long waitTimeMs = System.currentTimeMillis() - candidate.timestamp;
+        double latencyScore = Math.min(waitTimeMs / 30_000.0, 1.0);
+        return 0.5 + 0.3 * trustSimilarity + 0.2 * latencyScore;
+    }
+
+    private void requeueDeferred(String queueKey, List<String> deferredCandidates) {
+        for (String candidate : deferredCandidates) {
+            redisTemplate.opsForList().leftPush(queueKey, candidate);
+        }
+    }
+
+    private String getQueueKey(String interest) {
+        return QUEUE_PREFIX + interest;
+    }
+
+    private void resolveMatch(String fingerprint, MatchResponse response) {
+        DeferredResult<MatchResponse> result = pendingRequests.remove(fingerprint);
+        if (result != null && !result.isSetOrExpired()) {
+            result.setResult(response);
+        }
+    }
+
     public void leaveSession(String fingerprint) {
-        logger.info("User leaving session: {}", fingerprint.substring(0, 8) + "...");
-        activeSessions.remove(fingerprint);
-        activeFingerprints.remove(fingerprint);
+        String roomId = getPresenceValue(fingerprint);
+        if (roomId != null && !PENDING_PRESENCE_VALUE.equals(roomId)) {
+            long now = System.currentTimeMillis();
+            // Detect rapid disconnect: user left within 30 seconds of being matched.
+            String matchTimeRaw = redisTemplate.opsForValue().get(MATCH_TIME_PREFIX + fingerprint);
+            if (matchTimeRaw != null) {
+                try {
+                    long matchedAt = Long.parseLong(matchTimeRaw);
+                    if (now - matchedAt < RAPID_DISCONNECT_THRESHOLD_MS) {
+                        eventPublisher.publishEvent(
+                                new RapidDisconnectEvent(roomId, fingerprint, matchedAt, now));
+                    }
+                } catch (NumberFormatException ignored) { }
+            }
+            eventPublisher.publishEvent(new ChatEndedEvent(roomId, fingerprint, "user_left", now));
+            redisTemplate.delete(ROOM_KEY_PREFIX + roomId);
+        }
+        releasePresence(fingerprint);
+        pendingRequests.remove(fingerprint);
     }
 
-    /**
-     * Check if a fingerprint is currently active
-     */
     public boolean isActive(String fingerprint) {
-        return activeFingerprints.contains(fingerprint);
+        String presence = getPresenceValue(fingerprint);
+        return presence != null && !PENDING_PRESENCE_VALUE.equals(presence);
     }
 
-    /**
-     * Get the current session ID for a fingerprint
-     */
     public String getSessionId(String fingerprint) {
-        return activeSessions.get(fingerprint);
+        String presence = getPresenceValue(fingerprint);
+        return (presence == null || PENDING_PRESENCE_VALUE.equals(presence)) ? null : presence;
+    }
+
+    private boolean reservePresence(String fingerprintHash) {
+        if (fingerprintHash == null || fingerprintHash.isBlank()) {
+            return false;
+        }
+        Boolean reserved = redisTemplate.opsForValue().setIfAbsent(
+                getPresenceKey(fingerprintHash),
+                PENDING_PRESENCE_VALUE,
+                PENDING_PRESENCE_TTL_SECONDS,
+                TimeUnit.SECONDS
+        );
+        return Boolean.TRUE.equals(reserved);
+    }
+
+    private void markMatched(String fingerprintHash, String roomId) {
+        redisTemplate.opsForValue().set(
+                getPresenceKey(fingerprintHash),
+                roomId,
+                sessionTimeoutMinutes,
+                TimeUnit.MINUTES
+        );
+        // Store match timestamp for rapid-disconnect detection.
+        redisTemplate.opsForValue().set(
+                MATCH_TIME_PREFIX + fingerprintHash,
+                Long.toString(System.currentTimeMillis()),
+                sessionTimeoutMinutes,
+                TimeUnit.MINUTES
+        );
+    }
+
+    private void releasePresence(String fingerprintHash) {
+        redisTemplate.delete(getPresenceKey(fingerprintHash));
+        redisTemplate.delete(MATCH_TIME_PREFIX + fingerprintHash);
+    }
+
+    private String getPresenceValue(String fingerprintHash) {
+        if (fingerprintHash == null || fingerprintHash.isBlank()) {
+            return null;
+        }
+        return redisTemplate.opsForValue().get(getPresenceKey(fingerprintHash));
+    }
+
+    private String getPresenceKey(String fingerprintHash) {
+        return PRESENCE_KEY_PREFIX + fingerprintHash;
     }
 }

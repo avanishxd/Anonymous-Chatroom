@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # MongoDB Database
   mongodb:
@@ -13,55 +11,92 @@ services:
       - anonymous-chat-network
     restart: unless-stopped
 
+  # Redis Cache
+  redis:
+    image: redis:7.0-alpine
+    container_name: anonymous-chat-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    networks:
+      - anonymous-chat-network
+    restart: unless-stopped
+
+  # AI behavior analysis (private HTTP — backend reaches this via Docker DNS only)
+  ai-service:
+    build:
+      context: ./reputation-service
+      dockerfile: Dockerfile
+    container_name: anonymous-chat-ai-service
+    env_file:
+      - .env
+    expose:
+      - "8000"
+    networks:
+      - anonymous-chat-network
+    restart: unless-stopped
+
   # Spring Boot Backend
   backend:
     build:
       context: ./backend
-      dockerfile: Dockerfile.dev
+      dockerfile: Dockerfile
     container_name: anonymous-chat-backend
     ports:
       - "8080:8080"
     environment:
       - SPRING_DATA_MONGODB_URI=mongodb://mongodb:27017/anonymous_chat
       - SPRING_DATA_MONGODB_DATABASE=anonymous_chat
-      - SERVER_PORT=8080
-      - CORS_ALLOWED_ORIGINS=http://localhost:3000,http://${HOST_IP:-localhost}:3000
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - SPRING_REDIS_HOST=redis
+      - SPRING_REDIS_PORT=6379
+      - SERVER_PORT=${SERVER_PORT:-8080}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://${HOST_IP:-localhost}:3000,http://${HOST_IP:-localhost},http://localhost}
+      - CORS_MAX_AGE_SECONDS=${CORS_MAX_AGE_SECONDS:-3600}
+      - SESSION_TIMEOUT_MINUTES=${SESSION_TIMEOUT_MINUTES:-30}
+      - APP_SERVER_SECRET=${APP_SERVER_SECRET:-DevOnlyChangeMeSetEnvInProduction}
       - RECAPTCHA_SECRET_KEY=${RECAPTCHA_SECRET_KEY:-6LeIxAcTAAAAAGG-vFI1TnRWxMZNFuojJ4WifJWe}
+      - AI_SERVICE_URL=${AI_SERVICE_URL:-http://ai-service:8000}
+      - REPUTATION_SERVICE_URL=${REPUTATION_SERVICE_URL:-http://ai-service:8000}
+      - REPUTATION_SERVICE_ENABLED=${REPUTATION_SERVICE_ENABLED:-true}
+      - REPUTATION_SERVICE_TIMEOUT_MS=${REPUTATION_SERVICE_TIMEOUT_MS:-5000}
+      - REPUTATION_SERVICE_ANALYZE_PATH=${REPUTATION_SERVICE_ANALYZE_PATH:-/analyze}
+      - REPUTATION_INTERNAL_API_KEY=${REPUTATION_INTERNAL_API_KEY:-}
+    env_file:
+      - .env
     volumes:
       - ./backend/src:/app/src:ro
       - ./backend/pom.xml:/app/pom.xml:ro
     depends_on:
-      - mongodb
+      mongodb:
+        condition: service_started
+      redis:
+        condition: service_started
+      ai-service:
+        condition: service_healthy
     networks:
       - anonymous-chat-network
     restart: unless-stopped
 
-  # React Frontend
+  # React Frontend (Nginx Served)
   frontend:
     build:
       context: ./frontend
-      dockerfile: Dockerfile.dev
+      dockerfile: Dockerfile
+      args:
+        # Empty API URL => runtime getApiBase() uses window.location.origin (Nginx proxies /api and /ws on port 80)
+        - REACT_APP_API_URL=
+        - REACT_APP_RECAPTCHA_SITE_KEY=${RECAPTCHA_SITE_KEY:-6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI}
+        - REACT_APP_HOST_IP=${HOST_IP}
     container_name: anonymous-chat-frontend
     ports:
-      - "3000:3000"
-    environment:
-      - REACT_APP_API_URL=http://${HOST_IP:-localhost}:8080
-      - REACT_APP_WS_URL=ws://${HOST_IP:-localhost}:8080/ws
-      - REACT_APP_RECAPTCHA_SITE_KEY=6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI
-      - REACT_APP_ENV=development
-      - CHOKIDAR_USEPOLLING=true
-      - WATCHPACK_POLLING=true
-      - WDS_SOCKET_HOST=0.0.0.0
-      - HOST=0.0.0.0
-    volumes:
-      - ./frontend/src:/app/src:ro
-      - ./frontend/public:/app/public:ro
+      - "80:80"
+    env_file:
+      - .env
     depends_on:
       - backend
     networks:
       - anonymous-chat-network
-    stdin_open: true
-    tty: true
     restart: unless-stopped
 
 networks:

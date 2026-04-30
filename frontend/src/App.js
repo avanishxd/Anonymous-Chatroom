@@ -1,18 +1,36 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
 import { generateDeviceFingerprint } from "./utils/fingerprint";
+import { getApiBase } from "./utils/apiBase";
 import LandingPage from "./pages/LandingPage";
 import InterestPage from "./pages/InterestPage";
 import ChatPage from "./pages/ChatPage";
 import BlockedPage from "./pages/BlockedPage";
 
-const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:8080';
-
 function App() {
   const [deviceHash, setDeviceHash] = useState("");
-  const [matchData, setMatchData] = useState(null);
+  const [sessionToken, setSessionToken] = useState("");
+  // Restore matchData from sessionStorage on load
+  const [matchData, setMatchDataState] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem('matchData');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
   const [isBlocked, setIsBlocked] = useState(false);
   const [loading, setLoading] = useState(true);
+
+  // Wrapper that saves matchData to sessionStorage whenever it changes
+  const setMatchData = useCallback((data) => {
+    setMatchDataState(data);
+    if (data) {
+      sessionStorage.setItem('matchData', JSON.stringify(data));
+    } else {
+      sessionStorage.removeItem('matchData');
+    }
+  }, []);
 
   useEffect(() => {
     async function initDevice() {
@@ -21,17 +39,30 @@ function App() {
         setDeviceHash(hash);
         console.log("Device Hash:", hash);
 
-        // Check if this fingerprint is already active
-        const response = await fetch(`${API_URL}/api/status/${hash}`);
+        const apiBase = getApiBase();
+        const initUrl = `${apiBase}/api/session/init`;
+
+        // Initialize secure session
+        const response = await fetch(initUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ fingerprintHash: hash })
+        });
+
         if (response.ok) {
           const data = await response.json();
-          if (data.active) {
-            console.warn("Session already active for this device.");
-            setIsBlocked(true);
-          }
+          setSessionToken(data.sessionToken);
+          localStorage.setItem('sessionToken', data.sessionToken);
+          console.log("Secure session initialized");
+        } else {
+          console.error("Failed to initialize session");
+          setIsBlocked(true);
         }
       } catch (error) {
         console.error("Error initializing device session:", error);
+        setIsBlocked(true);
       } finally {
         setLoading(false);
       }
@@ -40,7 +71,7 @@ function App() {
     initDevice();
   }, []);
 
-  if (loading || !deviceHash) {
+  if (loading || !deviceHash || (!sessionToken && !isBlocked)) {
     return (
       <div style={{
         display: 'flex',
@@ -71,6 +102,7 @@ function App() {
             isBlocked ? <Navigate to="/blocked" /> : (
               <InterestPage
                 fingerprint={deviceHash}
+                sessionToken={sessionToken}
                 onMatch={setMatchData}
               />
             )
@@ -82,6 +114,8 @@ function App() {
             <ChatPage
               matchData={matchData}
               fingerprint={deviceHash}
+              sessionToken={sessionToken}
+              onLeave={() => setMatchData(null)}
             />
           }
         />
@@ -93,4 +127,3 @@ function App() {
 }
 
 export default App;
-
