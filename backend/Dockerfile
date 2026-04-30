@@ -23,12 +23,12 @@ RUN ./mvnw clean package -DskipTests
 # -------------------------
 # Stage 2: Production Stage
 # -------------------------
-FROM eclipse-temurin:17-jre-alpine
+FROM eclipse-temurin:17-jre
 
 WORKDIR /app
 
-# Run as non-root user for security
-RUN addgroup -S spring && adduser -S spring -G spring
+# Run as non-root user for security (Debian syntax)
+RUN groupadd -r spring && useradd -r -g spring spring
 USER spring:spring
 
 # Copy only the compiled JAR from the builder stage
