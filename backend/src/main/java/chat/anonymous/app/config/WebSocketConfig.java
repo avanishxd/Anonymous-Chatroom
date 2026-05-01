@@ -65,17 +65,14 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void registerStompEndpoints(@org.springframework.lang.NonNull StompEndpointRegistry registry) {
-        // Register the STOMP-over-WebSocket endpoint (pure WebSocket, no SockJS fallback).
-        // SockJS XHR streaming is killed by Cloudflare — use native WebSocket only.
-        String[] patterns = Arrays.stream(allowedOrigins.split(","))
-                .map(String::trim)
-                .filter(s -> !s.isEmpty())
-                .toArray(String[]::new);
-        if (patterns.length == 0) {
-            patterns = new String[] {"http://localhost:3000"};
-        }
+        // Native WebSocket endpoint
         registry.addEndpoint("/ws")
-                .setAllowedOriginPatterns(patterns);
+                .setAllowedOrigins("*");
+
+        // SockJS Fallback endpoint
+        registry.addEndpoint("/ws-fallback")
+                .setAllowedOrigins("*")
+                .withSockJS();
     }
 
     @Override
@@ -148,6 +145,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
                     sessionAttributes.put("fingerprintHash", fingerprintHash);
                     sessionAttributes.put("sessionToken", sessionToken);
                     accessor.setUser(() -> fingerprintHash);
+                    logger.info("[WS CONNECT] fingerprint={}", fingerprintHash);
                 }
                 return message;
             }

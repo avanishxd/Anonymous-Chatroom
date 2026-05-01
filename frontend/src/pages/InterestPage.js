@@ -18,7 +18,10 @@ const INTERESTS = [
 const InterestPage = ({ fingerprint, onMatch }) => {
     const navigate = useNavigate();
     const [selectedInterest, setSelectedInterest] = useState(null);
-    const [recaptchaToken, setRecaptchaToken] = useState(null);
+    const [recaptchaToken, setRecaptchaToken] = useState('captcha-fallback');
+    const [captchaStatus, setCaptchaStatus] = useState(
+        process.env.REACT_APP_RECAPTCHA_SITE_KEY ? 'pending' : 'unavailable'
+    );
     const [isLoading, setIsLoading] = useState(false);
     const [errorMessage, setErrorMessage] = useState('');
     const [displayName, setDisplayName] = useState('');
@@ -44,7 +47,24 @@ const InterestPage = ({ fingerprint, onMatch }) => {
     };
 
     const handleRecaptchaChange = (token) => {
-        setRecaptchaToken(token);
+        setRecaptchaToken(token || 'captcha-fallback');
+        setCaptchaStatus(token ? 'verified' : 'fallback');
+        console.log('[CAPTCHA] status:', token ? 'verified' : 'fallback');
+        setErrorMessage('');
+    };
+
+    const handleRecaptchaExpired = () => {
+        console.warn('CAPTCHA expired; continuing in fallback mode.');
+        setRecaptchaToken('captcha-fallback');
+        setCaptchaStatus('fallback');
+        console.log('[CAPTCHA] status:', 'fallback');
+    };
+
+    const handleRecaptchaErrored = () => {
+        console.warn('CAPTCHA unavailable or blocked; continuing in fallback mode.');
+        setRecaptchaToken('captcha-fallback');
+        setCaptchaStatus('fallback');
+        console.log('[CAPTCHA] status:', 'fallback');
         setErrorMessage('');
     };
 
@@ -70,7 +90,7 @@ const InterestPage = ({ fingerprint, onMatch }) => {
             setErrorMessage('⚠️ Please select an interest to continue.');
             return;
         }
-        if (!recaptchaToken) {
+        if (captchaStatus === 'required-hard-block' && !recaptchaToken) {
             setErrorMessage('⚠️ CAPTCHA verification is required to continue.');
             return;
         }
@@ -90,11 +110,11 @@ const InterestPage = ({ fingerprint, onMatch }) => {
             return;
         }
 
-        // Validate CAPTCHA completion (Temporarily Disabled for debugging)
-        // if (!recaptchaToken) {
-        //     setErrorMessage('⚠️ CAPTCHA verification is required to continue.');
-        //     return;
-        // }
+        // CAPTCHA is advisory; blocked scripts continue in fallback mode.
+        if (captchaStatus === 'required-hard-block' && !recaptchaToken) {
+            setErrorMessage('⚠️ CAPTCHA verification is required to continue.');
+            return;
+        }
 
         setIsLoading(true);
         setErrorMessage('');
@@ -154,17 +174,29 @@ const InterestPage = ({ fingerprint, onMatch }) => {
 
             let response, data;
             try {
+                const effectiveCaptchaStatus = recaptchaToken && recaptchaToken !== 'captcha-fallback'
+                    ? 'verified'
+                    : 'fallback';
+                const matchPayload = {
+                    fingerprint,
+                    interest: selectedInterest.id,
+                    recaptchaToken: recaptchaToken || 'captcha-fallback',
+                    captchaStatus: effectiveCaptchaStatus,
+                    displayName: displayName.trim()
+                };
+                console.log('[IDENTITY] final id used:', fingerprint);
+                console.log('[CAPTCHA] status:', effectiveCaptchaStatus);
+                console.log('[MATCH REQUEST] sent', {
+                    interest: matchPayload.interest,
+                    captchaStatus: matchPayload.captchaStatus,
+                    hasIdentity: Boolean(matchPayload.fingerprint)
+                });
                 response = await fetch(`${getApiBase()}/api/match`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
                     },
-                    body: JSON.stringify({
-                        fingerprint,
-                        interest: selectedInterest.id,
-                        recaptchaToken,
-                        displayName: displayName.trim()
-                    }),
+                    body: JSON.stringify(matchPayload),
                     signal: controller.signal
                 });
 
@@ -309,7 +341,7 @@ const InterestPage = ({ fingerprint, onMatch }) => {
         return icons[iconName] || icons.shuffle;
     };
 
-    const canProceed = !!selectedInterest; // recaptchaToken requirement temporarily disabled for debugging
+    const canProceed = Boolean(selectedInterest);
 
     return (
         <div className="interest-page">
@@ -353,11 +385,19 @@ const InterestPage = ({ fingerprint, onMatch }) => {
                     Your device is checked only to prevent abuse. No identity is stored.
                 </p>
                 <div className="recaptcha-container">
-                    <ReCAPTCHA
-                        sitekey={process.env.REACT_APP_RECAPTCHA_SITE_KEY}
-                        onChange={handleRecaptchaChange}
-                        theme="dark"
-                    />
+                    {process.env.REACT_APP_RECAPTCHA_SITE_KEY ? (
+                        <ReCAPTCHA
+                            sitekey={process.env.REACT_APP_RECAPTCHA_SITE_KEY}
+                            onChange={handleRecaptchaChange}
+                            onExpired={handleRecaptchaExpired}
+                            onErrored={handleRecaptchaErrored}
+                            theme="dark"
+                        />
+                    ) : (
+                        <div className="captcha-fallback" role="status">
+                            Verification unavailable. You can continue in fallback mode.
+                        </div>
+                    )}
                 </div>
             </div>
 

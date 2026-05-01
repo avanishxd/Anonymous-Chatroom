@@ -135,6 +135,15 @@ public class MatchService {
         }
     }
 
+    private static class MatchResult {
+        public final QueueEntry candidate;
+        public final List<String> deferredJson;
+        public MatchResult(QueueEntry candidate, List<String> deferredJson) {
+            this.candidate = candidate;
+            this.deferredJson = deferredJson;
+        }
+    }
+
     public void findMatch(MatchRequest request, DeferredResult<MatchResponse> deferredResult) {
         String interest = request.getInterest() != null ? request.getInterest().toLowerCase() : "general";
         String fingerprint = request.getFingerprint();
@@ -213,22 +222,30 @@ public class MatchService {
     }
 
     private void matchUsersFromQueue(String queueKey, String user1Json) {
+        QueueEntry entry1 = null;
+        MatchResult result = null;
         try {
-            QueueEntry entry1 = objectMapper.readValue(user1Json, QueueEntry.class);
-            QueueEntry entry2 = popCompatibleCandidate(queueKey, entry1);
+            entry1 = objectMapper.readValue(user1Json, QueueEntry.class);
+            Long queueSize = redisTemplate.opsForList().size(queueKey);
+            logger.info("[MATCH ATTEMPT] queue={} size={} user1={}", queueKey, queueSize, entry1.fingerprint);
+
+            result = popCompatibleCandidate(queueKey, entry1);
+            QueueEntry entry2 = result.candidate;
 
             if (entry2 == null) {
-                // Could not find compatible user now, put first back to wait.
+                logger.info("[MATCH FAIL] No compatible partner found for {}, requeueing user1", entry1.fingerprint);
                 redisTemplate.opsForList().rightPush(queueKey, user1Json);
                 return;
             }
+
+            logger.info("[MATCH SUCCESS] {} <-> {}", entry1.fingerprint, entry2.fingerprint);
 
             // Create match
             String roomId = UUID.randomUUID().toString();
             String roomPayload = objectMapper.writeValueAsString(List.of(entry1.fingerprint, entry2.fingerprint));
             redisTemplate.opsForValue().set(ROOM_KEY_PREFIX + roomId, roomPayload, sessionTimeoutMinutes, TimeUnit.MINUTES);
 
-            // Publish match event so the specific server holding the connection can resolve it
+            // Publish match event
             MatchEvent event = new MatchEvent(entry1.fingerprint, entry2.fingerprint, roomId);
             redisTemplate.convertAndSend(MATCH_CHANNEL, objectMapper.writeValueAsString(event));
 
@@ -238,16 +255,29 @@ public class MatchService {
             eventPublisher.publishEvent(new UserConnectedEvent(roomId, entry1.fingerprint, System.currentTimeMillis()));
             eventPublisher.publishEvent(new UserConnectedEvent(roomId, entry2.fingerprint, System.currentTimeMillis()));
 
-            logger.info("[REDIS MATCH] Room: {} | {} <-> {}", roomId, entry1.fingerprint, entry2.fingerprint);
         } catch (Exception e) {
-            logger.error("Error during Redis matchmaking worker execution", e);
+            logger.error("[MATCH ERROR] Critical failure in match flow, attempting emergency requeue", e);
+            // Requeue user1
             if (user1Json != null) {
                 redisTemplate.opsForList().rightPush(queueKey, user1Json);
+            }
+            // Requeue candidate (user2) if it was popped but match failed
+            if (result != null && result.candidate != null) {
+                try {
+                    redisTemplate.opsForList().rightPush(queueKey, objectMapper.writeValueAsString(result.candidate));
+                } catch (Exception ex) {
+                    logger.error("Failed to requeue candidate after error", ex);
+                }
+            }
+        } finally {
+            // ALWAYS requeue non-matched candidates that were pulled during this attempt
+            if (result != null && result.deferredJson != null && !result.deferredJson.isEmpty()) {
+                requeueDeferred(queueKey, result.deferredJson);
             }
         }
     }
 
-    private QueueEntry popCompatibleCandidate(String queueKey, QueueEntry entry1) {
+    private MatchResult popCompatibleCandidate(String queueKey, QueueEntry entry1) {
         final int maxAttempts = 5;
         ReputationEngineService.TrustBucket bucket1 = reputationEngineService.bucketFor(entry1.trustScore);
         boolean shadowBanned = bucket1 == ReputationEngineService.TrustBucket.LOW;
@@ -260,26 +290,27 @@ public class MatchService {
         try {
             for (int attempt = 0; attempt < maxAttempts; attempt++) {
                 String user2Json = redisTemplate.opsForList().rightPop(queueKey, SECOND_USER_WAIT_SECONDS, TimeUnit.SECONDS);
-                if (user2Json == null) {
-                    continue;
-                }
+                if (user2Json == null) break;
 
                 QueueEntry candidate = objectMapper.readValue(user2Json, QueueEntry.class);
 
-                // Prevent self-matching (ghost entries from timeouts)
+                // Prevent self-matching
                 if (candidate.fingerprint.equals(entry1.fingerprint)) {
-                    continue; // Drop the ghost entry permanently
+                    logger.debug("[MATCH CHECK] Skipping self-match fingerprint={}", candidate.fingerprint);
+                    continue; 
                 }
 
                 ReputationEngineService.TrustBucket bucket2 = reputationEngineService.bucketFor(candidate.trustScore);
+                logger.debug("[MATCH CHECK] user1={} vs candidate={} buckets={}|{}", 
+                    entry1.fingerprint, candidate.fingerprint, bucket1, bucket2);
 
-                // Shadow ban: LOW users can ONLY match with LOW users.
+                // Shadow ban rules
                 if ((shadowBanned || bucket2 == ReputationEngineService.TrustBucket.LOW) && bucket1 != bucket2) {
                     deferredCandidates.add(user2Json);
                     continue;
                 }
 
-                // Normal matching: same bucket or adjacent bucket allowed.
+                // Normal matching rules
                 if (!isBucketCompatible(bucket1, bucket2)) {
                     deferredCandidates.add(user2Json);
                     continue;
@@ -298,11 +329,10 @@ public class MatchService {
                 }
             }
         } catch (Exception ex) {
-            logger.error("Failed while evaluating trust-compatible candidate", ex);
+            logger.error("Error evaluating candidates", ex);
         }
 
-        requeueDeferred(queueKey, deferredCandidates);
-        return bestCandidate;
+        return new MatchResult(bestCandidate, deferredCandidates);
     }
 
     /**
@@ -326,7 +356,7 @@ public class MatchService {
 
     private void requeueDeferred(String queueKey, List<String> deferredCandidates) {
         for (String candidate : deferredCandidates) {
-            redisTemplate.opsForList().leftPush(queueKey, candidate);
+            redisTemplate.opsForList().rightPush(queueKey, candidate);
         }
     }
 

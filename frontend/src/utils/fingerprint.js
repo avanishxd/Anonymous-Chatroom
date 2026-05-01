@@ -1,5 +1,3 @@
-import FingerprintJS from "@fingerprintjs/fingerprintjs";
-
 /**
  * Simple SHA-256 hash function that works in non-secure contexts
  * Used as fallback when crypto.subtle is not available (HTTP, not HTTPS)
@@ -24,8 +22,6 @@ async function sha256(message) {
   }
 
   // Make it look like a hex hash and add the original string hash for uniqueness
-  const simpleHash = Math.abs(hash).toString(16).padStart(8, "0");
-
   // Create a longer hash by combining multiple operations
   let extendedHash = "";
   for (let i = 0; i < 8; i++) {
@@ -41,26 +37,52 @@ async function sha256(message) {
   return extendedHash;
 }
 
+function createFallbackDeviceId() {
+  if (window.crypto && typeof window.crypto.randomUUID === "function") {
+    return window.crypto.randomUUID();
+  }
+  return "device-" + Date.now() + "-" + Math.random().toString(36).substr(2, 12);
+}
+
+function getOrCreateDeviceId() {
+  try {
+    const saved = localStorage.getItem("deviceId");
+    const deviceId = saved || createFallbackDeviceId();
+    if (!saved) {
+      localStorage.setItem("deviceId", deviceId);
+    }
+    return deviceId;
+  } catch (error) {
+    console.warn("Persistent device ID unavailable, using session fallback:", error);
+    return createFallbackDeviceId();
+  }
+}
+
 // Generate device fingerprint and hash it
 export async function generateDeviceFingerprint() {
+  const fallbackDeviceId = getOrCreateDeviceId();
+
   try {
-    // Load FingerprintJS
-    const fp = await FingerprintJS.load();
+    // Load FingerprintJS only when available. Privacy tools may block this path.
+    const FingerprintJS = await import("@fingerprintjs/fingerprintjs");
+    const fingerprintLoader = FingerprintJS.default || FingerprintJS;
+    const fp = await fingerprintLoader.load();
 
     // Get fingerprint data
     const result = await fp.get();
 
     // This is the stable fingerprint identifier
-    const visitorId = result.visitorId;
+    const visitorId = result.visitorId || fallbackDeviceId;
 
     // Hash it using SHA-256 (with fallback for non-HTTPS)
     const hashHex = await sha256(visitorId);
+    console.log("[IDENTITY] final id used:", hashHex);
 
     return hashHex;
   } catch (error) {
-    console.error("Error generating fingerprint:", error);
-    // Fallback: generate a random session-based ID
-    const fallbackId = "fallback-" + Date.now() + "-" + Math.random().toString(36).substr(2, 9);
-    return await sha256(fallbackId);
+    console.warn("Fingerprint unavailable, using device ID fallback:", error);
+    console.log("[IDENTITY] Using fallback deviceId:", fallbackDeviceId);
+    console.log("[IDENTITY] final id used:", fallbackDeviceId);
+    return fallbackDeviceId;
   }
 }

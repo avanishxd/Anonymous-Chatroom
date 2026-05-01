@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Navigate } from 'react-router-dom';
 import { Client } from '@stomp/stompjs';
+import SockJS from 'sockjs-client';
 import { Send, LogOut, MessageSquare, Shield } from 'lucide-react';
 import './ChatPage.css';
 import { getApiBase, getWsBase } from '../utils/apiBase';
@@ -40,151 +41,144 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
     useEffect(() => {
         if (!matchData || !fingerprint || !selfId) return;
 
-        console.log('[IDENTITY] selfId (HMAC hash):', selfId);
-        console.log('[IDENTITY] selfName:', selfName);
-        console.log('[IDENTITY] fingerprint (raw):', fingerprint);
-
+        let useFallback = false;
         const apiBase = getApiBase();
         const wsBase = getWsBase();
-        const client = new Client({
-            brokerURL: `${wsBase}/ws`,
-            connectHeaders: { sessionToken },
-            debug: (str) => console.log('[STOMP]', str),
-            reconnectDelay: 5000,
-            heartbeatIncoming: 10000,
-            heartbeatOutgoing: 10000,
-        });
 
-        client.onConnect = async (frame) => {
-            setConnected(true);
-            console.log('[WS] Connected:', frame);
-            if (client.webSocket) {
-                console.log("WS state:", client.webSocket.readyState);
+        const connectWS = () => {
+            console.log(`[WS] Trying ${useFallback ? "SockJS" : "Native WebSocket"}`);
+            
+            const client = new Client({
+                connectHeaders: { sessionToken },
+                debug: (str) => console.log('[STOMP]', str),
+                reconnectDelay: 0,
+                heartbeatIncoming: 10000,
+                heartbeatOutgoing: 10000,
+            });
+
+            if (!useFallback) {
+                client.brokerURL = `${wsBase}/ws`;
+            } else {
+                client.webSocketFactory = () => new SockJS(`${apiBase}/ws-fallback`);
             }
 
-            // Fetch chat history
-            try {
-                const res = await fetch(`${apiBase}/api/chat/history/${matchData.roomId}`, {
-                    headers: { 'X-Session-Token': sessionToken }
-                });
-                if (res.ok) {
-                    const history = await res.json();
-                    if (history.length > 0) {
-                        setMessages(history);
-                        console.log(`[WS] Loaded ${history.length} messages from history`);
+            client.onConnect = async (frame) => {
+                setConnected(true);
+                console.log("[WS] Connected using", useFallback ? "SockJS" : "Native WS");
+                console.log("[WS] Connection stable");
 
-                        // Extract partner name from history
-                        const partnerMsg = history.find(m => m.sender !== selfId && m.senderName);
-                        if (partnerMsg) {
-                            console.log('[IDENTITY] Partner name from history:', partnerMsg.senderName);
-                            setPartnerName(partnerMsg.senderName);
+                // Fetch chat history
+                try {
+                    const res = await fetch(`${apiBase}/api/chat/history/${matchData.roomId}`, {
+                        headers: { 'X-Session-Token': sessionToken }
+                    });
+                    if (res.ok) {
+                        const history = await res.json();
+                        if (history.length > 0) {
+                            setMessages(history);
+                            console.log(`[WS] Loaded ${history.length} messages from history`);
+
+                            // Extract partner name from history
+                            const partnerMsg = history.find(m => m.sender !== selfId && m.senderName);
+                            if (partnerMsg) {
+                                console.log('[IDENTITY] Partner name from history:', partnerMsg.senderName);
+                                setPartnerName(partnerMsg.senderName);
+                            }
+
+                            // Check if partner already left
+                            const hasLeft = history.some(m =>
+                                (m.type === 'PARTNER_LEFT' || m.type === 'LEAVE') && m.sender !== selfId
+                            );
+                            if (hasLeft) setPartnerLeft(true);
                         }
+                    }
+                } catch (err) {
+                    console.error('[WS] Failed to load chat history:', err);
+                }
 
-                        // Check if partner already left
-                        const hasLeft = history.some(m =>
-                            (m.type === 'PARTNER_LEFT' || m.type === 'LEAVE') && m.sender !== selfId
+                // ===== SUBSCRIBE TO ROOM MESSAGES =====
+                client.subscribe(`/topic/room/${matchData.roomId}`, (message) => {
+                    const received = JSON.parse(message.body);
+                    console.log('[WS] Received message:', received);
+
+                    if (received.sender !== selfId && received.senderName) {
+                        setPartnerName(received.senderName);
+                    }
+
+                    if (received.type === 'PARTNER_LEFT' && received.sender !== selfId) {
+                        if (!hasPartnerLeftRef.current) {
+                            hasPartnerLeftRef.current = true;
+                            setPartnerLeft(true);
+                        }
+                    }
+
+                    setMessages((prev) => {
+                        let msg = received;
+                        const pend = pendingAnalysisRef.current[msg.id];
+                        if (pend) {
+                            msg = { ...msg, ...pend };
+                            delete pendingAnalysisRef.current[msg.id];
+                        }
+                        return [...prev, msg];
+                    });
+                });
+
+                // ===== SUBSCRIBE TO REPUTATION UPDATES =====
+                client.subscribe(`/topic/room/${matchData.roomId}/reputation`, (message) => {
+                    const p = JSON.parse(message.body);
+                    setMessages((prev) => {
+                        const idx = prev.findIndex((m) => m.id === p.messageId);
+                        if (idx === -1) {
+                            pendingAnalysisRef.current[p.messageId] = p;
+                            return prev;
+                        }
+                        return prev.map((m) =>
+                            m.id === p.messageId ? { ...m, ...p } : m
                         );
-                        if (hasLeft) setPartnerLeft(true);
-                    }
-                }
-            } catch (err) {
-                console.error('[WS] Failed to load chat history:', err);
-            }
-
-            // ===== SUBSCRIBE TO ROOM MESSAGES =====
-            client.subscribe(`/topic/room/${matchData.roomId}`, (message) => {
-                const received = JSON.parse(message.body);
-                console.log('[WS] Received message:', received);
-                console.log('[WS] SELF:', selfId, '| MSG SENDER:', received.sender, '| IS_SELF:', received.sender === selfId);
-
-                // Extract partner name from any message sent by non-self
-                if (received.sender !== selfId && received.senderName) {
-                    console.log('[IDENTITY] Setting partner name:', received.senderName);
-                    setPartnerName(received.senderName);
-                }
-
-                // Handle PARTNER_LEFT event — with dedup guard
-                if (received.type === 'PARTNER_LEFT' && received.sender !== selfId) {
-                    if (!hasPartnerLeftRef.current) {
-                        hasPartnerLeftRef.current = true;
-                        console.log('[WS] Received PARTNER_LEFT:', received);
-                        setPartnerLeft(true);
-                    } else {
-                        console.log('[WS] Ignoring duplicate PARTNER_LEFT event');
-                    }
-                }
-
-                setMessages((prev) => {
-                    let msg = received;
-                    const pend = pendingAnalysisRef.current[msg.id];
-                    if (pend) {
-                        msg = {
-                            ...msg,
-                            toxicityScore: pend.toxicity_score,
-                            sentiment: pend.sentiment,
-                            intent: pend.intent,
-                            confidence: pend.confidence,
-                            flags: pend.flags,
-                        };
-                        delete pendingAnalysisRef.current[msg.id];
-                    }
-                    return [...prev, msg];
+                    });
                 });
-            });
 
-            // ===== SUBSCRIBE TO REPUTATION UPDATES =====
-            client.subscribe(`/topic/room/${matchData.roomId}/reputation`, (message) => {
-                const p = JSON.parse(message.body);
-                console.log('[WS] Reputation update:', p);
-                setMessages((prev) => {
-                    const idx = prev.findIndex((m) => m.id === p.messageId);
-                    if (idx === -1) {
-                        pendingAnalysisRef.current[p.messageId] = p;
-                        return prev;
-                    }
-                    return prev.map((m) =>
-                        m.id === p.messageId
-                            ? { ...m, toxicityScore: p.toxicity_score, sentiment: p.sentiment, intent: p.intent, confidence: p.confidence, flags: p.flags }
-                            : m
-                    );
+                // ===== SEND JOIN EVENT =====
+                client.publish({
+                    destination: `/app/chat/${matchData.roomId}/addUser`,
+                    body: JSON.stringify({
+                        sender: fingerprint,
+                        type: 'JOIN',
+                        roomId: matchData.roomId
+                    }),
                 });
-            });
+            };
 
-            // ===== SEND JOIN EVENT =====
-            client.publish({
-                destination: `/app/chat/${matchData.roomId}/addUser`,
-                body: JSON.stringify({
-                    sender: fingerprint,
-                    type: 'JOIN',
-                    roomId: matchData.roomId
-                }),
-            });
+            const fallbackToSockJS = () => {
+                if (!useFallback) {
+                    console.log("[WS] Native WS Failed → switching to SockJS fallback...");
+                    useFallback = true;
+                    client.deactivate();
+                    connectWS();
+                }
+            };
+
+            client.onStompError = (frame) => {
+                console.error('[WS ERROR] Broker error:', frame.headers['message']);
+                fallbackToSockJS();
+            };
+
+            client.onWebSocketClose = () => {
+                setConnected(false);
+                console.warn('[WS CLOSED]');
+                fallbackToSockJS();
+            };
+
+            client.onWebSocketError = (event) => {
+                console.error('[WS ERROR]', event);
+                fallbackToSockJS();
+            };
+
+            client.activate();
+            stompClient.current = client;
         };
 
-        client.onStompError = (frame) => {
-            console.error('[WS] Broker error:', frame.headers['message']);
-            console.error('[WS] Details:', frame.body);
-        };
-
-        client.onDisconnect = () => {
-            setConnected(false);
-            console.warn('[WS] STOMP disconnected');
-            if (client.webSocket) {
-                console.log("WS state on disconnect:", client.webSocket.readyState);
-            }
-        };
-
-        client.onWebSocketError = (event) => console.error('[WS] WebSocket error', event);
-        client.onWebSocketClose = () => {
-            setConnected(false);
-            console.warn('[WS] WebSocket closed');
-            if (client.webSocket) {
-                console.log("WS state on close:", client.webSocket.readyState);
-            }
-        };
-
-        client.activate();
-        stompClient.current = client;
+        connectWS();
 
         return () => {
             if (stompClient.current) stompClient.current.deactivate();

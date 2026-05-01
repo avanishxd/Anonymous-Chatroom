@@ -7,6 +7,8 @@ import chat.anonymous.app.service.RateLimiterService;
 import chat.anonymous.app.service.SessionService;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
@@ -20,6 +22,8 @@ import java.util.concurrent.TimeUnit;
 @RestController
 @RequestMapping("/api")
 public class MatchController {
+
+    private static final Logger logger = LoggerFactory.getLogger(MatchController.class);
 
     @Autowired
     private MatchService matchService;
@@ -48,6 +52,15 @@ public class MatchController {
     public Object match(@RequestBody MatchRequest request) {
         String secureFingerprint = sessionService.secureFingerprintHash(request.getFingerprint());
         request.setFingerprint(secureFingerprint);
+        logger.info("[MATCH REQUEST] fingerprint={} interest={} captchaStatus={}",
+                secureFingerprint, request.getInterest(), request.getCaptchaStatus());
+
+        if (request.getRecaptchaToken() == null
+                || request.getRecaptchaToken().isBlank()
+                || "captcha-fallback".equals(request.getRecaptchaToken())
+                || !"verified".equalsIgnoreCase(String.valueOf(request.getCaptchaStatus()))) {
+            logger.info("[CAPTCHA] fallback used for user {}", secureFingerprint);
+        }
 
         // Store display name in Redis (temporary, session-scoped)
         String displayName = request.getDisplayName();

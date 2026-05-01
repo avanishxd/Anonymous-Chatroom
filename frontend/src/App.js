@@ -38,7 +38,7 @@ function App() {
       try {
         const hash = await generateDeviceFingerprint();
         setDeviceHash(hash);
-        console.log("Device Hash:", hash);
+        console.log("[IDENTITY] final id used:", hash);
 
         const apiBase = getApiBase();
         const initUrl = `${apiBase}/api/session/init`;
@@ -57,7 +57,7 @@ function App() {
           setSessionToken(data.sessionToken);
           setSelfId(data.fingerprintHash || "");
           localStorage.setItem('sessionToken', data.sessionToken);
-          console.log("Secure session initialized, selfId:", data.fingerprintHash);
+          console.log("[IDENTITY] secure selfId:", data.fingerprintHash);
         } else {
           console.error("Failed to initialize session");
           setIsBlocked(true);
