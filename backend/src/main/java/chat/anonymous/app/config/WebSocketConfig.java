@@ -67,12 +67,13 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     public void registerStompEndpoints(@org.springframework.lang.NonNull StompEndpointRegistry registry) {
         // Native WebSocket endpoint
         registry.addEndpoint("/ws")
-                .setAllowedOrigins("*");
+                .setAllowedOriginPatterns("*");
 
         // SockJS Fallback endpoint
         registry.addEndpoint("/ws-fallback")
-                .setAllowedOrigins("*")
-                .withSockJS();
+                .setAllowedOriginPatterns("*")
+                .withSockJS()
+                .setTaskScheduler(heartbeatScheduler());
     }
 
     @Override

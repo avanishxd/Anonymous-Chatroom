@@ -42,6 +42,8 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
         if (!matchData || !fingerprint || !selfId) return;
 
         let useFallback = false;
+        let stabilityTimer = null;
+        let isStable = false;
         const apiBase = getApiBase();
         const wsBase = getWsBase();
 
@@ -65,7 +67,12 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
             client.onConnect = async (frame) => {
                 setConnected(true);
                 console.log("[WS] Connected using", useFallback ? "SockJS" : "Native WS");
-                console.log("[WS] Connection stable");
+                
+                // Mark connection as stable after 5 seconds to avoid falling back on later disconnects
+                stabilityTimer = setTimeout(() => {
+                    isStable = true;
+                    console.log("[WS] Connection stable");
+                }, 5000);
 
                 // Fetch chat history
                 try {
@@ -116,7 +123,14 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
                         let msg = received;
                         const pend = pendingAnalysisRef.current[msg.id];
                         if (pend) {
-                            msg = { ...msg, ...pend };
+                            msg = {
+                                ...msg,
+                                toxicityScore: pend.toxicity_score,
+                                sentiment: pend.sentiment,
+                                intent: pend.intent,
+                                confidence: pend.confidence,
+                                flags: pend.flags,
+                            };
                             delete pendingAnalysisRef.current[msg.id];
                         }
                         return [...prev, msg];
@@ -133,7 +147,16 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
                             return prev;
                         }
                         return prev.map((m) =>
-                            m.id === p.messageId ? { ...m, ...p } : m
+                            m.id === p.messageId
+                                ? { 
+                                    ...m, 
+                                    toxicityScore: p.toxicity_score, 
+                                    sentiment: p.sentiment, 
+                                    intent: p.intent, 
+                                    confidence: p.confidence, 
+                                    flags: p.flags 
+                                  }
+                                : m
                         );
                     });
                 });
@@ -149,10 +172,15 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
                 });
             };
 
-            const fallbackToSockJS = () => {
-                if (!useFallback) {
-                    console.log("[WS] Native WS Failed → switching to SockJS fallback...");
+            const triggerFallback = (reason) => {
+                // Only fallback if:
+                // 1. We haven't switched already
+                // 2. The connection closed before becoming 'stable' (early failure)
+                // 3. The client is still active (not an intentional disconnect)
+                if (!useFallback && !isStable && client.active) {
+                    console.log(`[WS] ${reason} → switching to SockJS fallback...`);
                     useFallback = true;
+                    if (stabilityTimer) clearTimeout(stabilityTimer);
                     client.deactivate();
                     connectWS();
                 }
@@ -160,18 +188,18 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
 
             client.onStompError = (frame) => {
                 console.error('[WS ERROR] Broker error:', frame.headers['message']);
-                fallbackToSockJS();
+                triggerFallback("STOMP Error");
             };
 
             client.onWebSocketClose = () => {
                 setConnected(false);
                 console.warn('[WS CLOSED]');
-                fallbackToSockJS();
+                triggerFallback("Native WS Closed Early");
             };
 
             client.onWebSocketError = (event) => {
                 console.error('[WS ERROR]', event);
-                fallbackToSockJS();
+                triggerFallback("Native WS Error");
             };
 
             client.activate();
