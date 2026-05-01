@@ -47,7 +47,7 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
         const apiBase = getApiBase();
         const wsBase = getWsBase();
         const client = new Client({
-            webSocketFactory: () => new WebSocket(`${wsBase}/ws`),
+            brokerURL: `${wsBase}/ws`,
             connectHeaders: { sessionToken },
             debug: (str) => console.log('[STOMP]', str),
             reconnectDelay: 5000,
