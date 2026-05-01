@@ -15,6 +15,7 @@ public class ChatMessage {
     private MessageType type;
     private String content;
     private String sender;
+    private String senderName;
     private String roomId;
     private long timestamp;
     /** Filled asynchronously in clients when behavior-analysis events arrive. */
@@ -27,6 +28,7 @@ public class ChatMessage {
     public enum MessageType {
         CHAT,
         JOIN,
-        LEAVE
+        LEAVE,
+        PARTNER_LEFT
     }
 }

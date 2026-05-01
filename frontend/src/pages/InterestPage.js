@@ -21,6 +21,8 @@ const InterestPage = ({ fingerprint, onMatch }) => {
     const [recaptchaToken, setRecaptchaToken] = useState(null);
     const [isLoading, setIsLoading] = useState(false);
     const [errorMessage, setErrorMessage] = useState('');
+    const [displayName, setDisplayName] = useState('');
+    const [showNameModal, setShowNameModal] = useState(false);
     const [verificationSteps, setVerificationSteps] = useState({
         securingConnection: { status: 'pending', label: 'Securing connection', sublabel: 'Establishing encrypted session' },
         generatingId: { status: 'pending', label: 'Generating anonymous ID', sublabel: 'Creating temporary identifier' },
@@ -61,6 +63,24 @@ const InterestPage = ({ fingerprint, onMatch }) => {
             matchFound: { status: 'pending', label: 'Match found', sublabel: 'Connecting securely' }
         });
         setCurrentProgress(0);
+    };
+
+    const handleFindButtonClick = () => {
+        if (!selectedInterest) {
+            setErrorMessage('⚠️ Please select an interest to continue.');
+            return;
+        }
+        if (!recaptchaToken) {
+            setErrorMessage('⚠️ CAPTCHA verification is required to continue.');
+            return;
+        }
+        setShowNameModal(true);
+    };
+
+    const handleNameSubmit = () => {
+        if (!displayName.trim()) return;
+        setShowNameModal(false);
+        handleFindMatch();
     };
 
     const handleFindMatch = async () => {
@@ -142,7 +162,8 @@ const InterestPage = ({ fingerprint, onMatch }) => {
                     body: JSON.stringify({
                         fingerprint,
                         interest: selectedInterest.id,
-                        recaptchaToken
+                        recaptchaToken,
+                        displayName: displayName.trim()
                     }),
                     signal: controller.signal
                 });
@@ -192,8 +213,8 @@ const InterestPage = ({ fingerprint, onMatch }) => {
                 // Small delay to show completion
                 await new Promise(resolve => setTimeout(resolve, 800));
 
-                // Navigate to chat
-                onMatch(data);
+                // Navigate to chat — include selfName in matchData
+                onMatch({ ...data, selfName: displayName.trim() });
                 navigate('/chat');
             } else {
                 updateStepStatus('matchFound', 'failed');
@@ -350,10 +371,40 @@ const InterestPage = ({ fingerprint, onMatch }) => {
             {/* Find Button */}
             <button
                 className={`find-button ${canProceed ? 'active' : ''}`}
-                onClick={handleFindMatch}
+                onClick={handleFindButtonClick}
             >
                 Find Someone to Chat
             </button>
+
+            {/* Name Input Modal */}
+            {showNameModal && (
+                <div className="name-modal-overlay">
+                    <div className="name-modal">
+                        <h2>What should we call you?</h2>
+                        <p>Enter a temporary name for this chat session. It won't be saved.</p>
+                        <input
+                            type="text"
+                            className="name-input"
+                            placeholder="Enter your name..."
+                            value={displayName}
+                            onChange={(e) => setDisplayName(e.target.value.slice(0, 20))}
+                            onKeyDown={(e) => e.key === 'Enter' && displayName.trim() && handleNameSubmit()}
+                            autoFocus
+                            maxLength={20}
+                        />
+                        <div className="name-modal-actions">
+                            <button className="name-cancel-btn" onClick={() => setShowNameModal(false)}>Cancel</button>
+                            <button
+                                className="name-continue-btn"
+                                onClick={handleNameSubmit}
+                                disabled={!displayName.trim()}
+                            >
+                                Continue
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {/* Loading Overlay with Verification Steps */}
             {isLoading && (

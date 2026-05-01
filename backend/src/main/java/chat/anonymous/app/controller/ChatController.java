@@ -6,6 +6,7 @@ import chat.anonymous.app.service.RateLimiterService;
 import chat.anonymous.app.service.ReputationEngineService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.messaging.MessageDeliveryException;
 import org.springframework.messaging.handler.annotation.DestinationVariable;
 import org.springframework.messaging.handler.annotation.MessageMapping;
@@ -25,11 +26,13 @@ import java.util.concurrent.TimeUnit;
 public class ChatController {
 
     private static final Logger logger = LoggerFactory.getLogger(ChatController.class);
+    private static final String SESSION_NAME_PREFIX = "session_name:";
 
     private final ChatService chatService;
     private final RateLimiterService rateLimiterService;
     private final ReputationEngineService reputationEngineService;
     private final SimpMessagingTemplate messagingTemplate;
+    private final StringRedisTemplate redisTemplate;
 
     /**
      * Holds the first JOIN message per room until the second user arrives.
@@ -46,11 +49,13 @@ public class ChatController {
     public ChatController(ChatService chatService,
                           RateLimiterService rateLimiterService,
                           ReputationEngineService reputationEngineService,
-                          SimpMessagingTemplate messagingTemplate) {
+                          SimpMessagingTemplate messagingTemplate,
+                          StringRedisTemplate redisTemplate) {
         this.chatService = chatService;
         this.rateLimiterService = rateLimiterService;
         this.reputationEngineService = reputationEngineService;
         this.messagingTemplate = messagingTemplate;
+        this.redisTemplate = redisTemplate;
     }
 
     @MessageMapping("/chat/{roomId}/sendMessage")
@@ -76,6 +81,7 @@ public class ChatController {
         }
 
         chatMessage.setSender(fingerprintHash);
+        chatMessage.setSenderName(lookupDisplayName(fingerprintHash));
         chatMessage.setRoomId(roomId);
         chatMessage.setTimestamp(System.currentTimeMillis());
         if (chatMessage.getId() == null || chatMessage.getId().isBlank()) {
@@ -100,6 +106,7 @@ public class ChatController {
         String fingerprintHash = resolveFingerprintHash(headerAccessor);
 
         chatMessage.setSender(fingerprintHash);
+        chatMessage.setSenderName(lookupDisplayName(fingerprintHash));
         chatMessage.setRoomId(roomId);
         chatMessage.setType(ChatMessage.MessageType.JOIN);
         chatMessage.setTimestamp(System.currentTimeMillis());
@@ -125,6 +132,18 @@ public class ChatController {
             logger.info("[JOIN] Second user joined room={} user={}, broadcasting both JOINs", roomId, fingerprintHash);
             messagingTemplate.convertAndSend("/topic/room/" + roomId, firstJoin);
             messagingTemplate.convertAndSend("/topic/room/" + roomId, chatMessage);
+        }
+    }
+
+    /**
+     * Look up display name from Redis. Returns null if not set.
+     */
+    private String lookupDisplayName(String fingerprintHash) {
+        try {
+            return redisTemplate.opsForValue().get(SESSION_NAME_PREFIX + fingerprintHash);
+        } catch (Exception e) {
+            logger.debug("Failed to lookup display name for {}", fingerprintHash);
+            return null;
         }
     }
 

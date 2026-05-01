@@ -511,3 +511,111 @@
         grid-template-columns: 1fr;
     }
 }
+
+/* Name Input Modal */
+.name-modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.8);
+    backdrop-filter: blur(8px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 3000;
+    animation: fadeIn 0.2s ease-out;
+}
+
+.name-modal {
+    background: var(--bg-card, #18181b);
+    border: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+    border-radius: var(--radius-lg, 16px);
+    padding: 2rem;
+    max-width: 420px;
+    width: 90%;
+    animation: fadeIn 0.3s ease-out;
+}
+
+.name-modal h2 {
+    font-size: 1.5rem;
+    font-weight: 600;
+    color: var(--text-primary, #e4e4e7);
+    margin: 0 0 0.5rem 0;
+}
+
+.name-modal p {
+    font-size: 0.875rem;
+    color: var(--text-secondary, #a1a1aa);
+    margin: 0 0 1.25rem 0;
+    line-height: 1.5;
+}
+
+.name-input {
+    width: 100%;
+    padding: 0.75rem 1rem;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: var(--radius-md, 12px);
+    color: #fff;
+    font-size: 1rem;
+    outline: none;
+    transition: border-color 0.2s;
+    box-sizing: border-box;
+}
+
+.name-input:focus {
+    border-color: var(--accent-primary, #3b82f6);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
+}
+
+.name-input::placeholder {
+    color: #52525b;
+}
+
+.name-modal-actions {
+    display: flex;
+    gap: 0.75rem;
+    margin-top: 1.25rem;
+}
+
+.name-cancel-btn {
+    flex: 1;
+    padding: 0.75rem;
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: var(--radius-md, 12px);
+    color: var(--text-secondary, #a1a1aa);
+    font-size: 0.9rem;
+    cursor: pointer;
+    transition: all 0.2s;
+}
+
+.name-cancel-btn:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-primary, #e4e4e7);
+}
+
+.name-continue-btn {
+    flex: 1;
+    padding: 0.75rem;
+    background: var(--btn-primary-bg, #ffffff);
+    color: var(--btn-primary-text, #000000);
+    border: none;
+    border-radius: var(--radius-md, 12px);
+    font-size: 0.9rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.2s;
+}
+
+.name-continue-btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+    opacity: 0.9;
+}
+
+.name-continue-btn:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+}

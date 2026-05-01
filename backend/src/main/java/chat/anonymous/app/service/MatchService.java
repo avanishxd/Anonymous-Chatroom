@@ -1,5 +1,6 @@
 package chat.anonymous.app.service;
 
+import chat.anonymous.app.dto.ChatMessage;
 import chat.anonymous.app.dto.MatchRequest;
 import chat.anonymous.app.dto.MatchResponse;
 import chat.anonymous.app.event.ChatEndedEvent;
@@ -16,6 +17,7 @@ import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.listener.ChannelTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.context.request.async.DeferredResult;
 import org.slf4j.Logger;
@@ -54,6 +56,9 @@ public class MatchService {
     @Autowired
     private ReputationEngineService reputationEngineService;
 
+    @Autowired
+    private SimpMessagingTemplate messagingTemplate;
+
     // We still keep local DeferredResults because HTTP long-polling holds a thread on this specific server instance
     private final Map<String, DeferredResult<MatchResponse>> pendingRequests = new ConcurrentHashMap<>();
 
@@ -62,6 +67,8 @@ public class MatchService {
     private static final String ROOM_KEY_PREFIX = "room:";
     private static final String PRESENCE_KEY_PREFIX = "presence:";
     private static final String MATCH_TIME_PREFIX = "match_time:";
+    private static final String SESSION_NAME_PREFIX = "session_name:";
+    private static final String ROOM_CLOSED_PREFIX = "room_closed:";
     private static final String PENDING_PRESENCE_VALUE = "pending";
     private static final long PENDING_PRESENCE_TTL_SECONDS = 45L;
     private static final long RAPID_DISCONNECT_THRESHOLD_MS = 30_000L;
@@ -334,10 +341,15 @@ public class MatchService {
         }
     }
 
+    /**
+     * Server-authoritative leave: broadcasts PARTNER_LEFT BEFORE cleaning up Redis.
+     * Uses an atomic room_closed flag to prevent duplicate events.
+     */
     public void leaveSession(String fingerprint) {
         String roomId = getPresenceValue(fingerprint);
         if (roomId != null && !PENDING_PRESENCE_VALUE.equals(roomId)) {
             long now = System.currentTimeMillis();
+
             // Detect rapid disconnect: user left within 30 seconds of being matched.
             String matchTimeRaw = redisTemplate.opsForValue().get(MATCH_TIME_PREFIX + fingerprint);
             if (matchTimeRaw != null) {
@@ -349,11 +361,60 @@ public class MatchService {
                     }
                 } catch (NumberFormatException ignored) { }
             }
+
+            // Broadcast PARTNER_LEFT BEFORE cleanup — atomic guard prevents duplicates
+            broadcastPartnerLeft(fingerprint, roomId);
+
             eventPublisher.publishEvent(new ChatEndedEvent(roomId, fingerprint, "user_left", now));
             redisTemplate.delete(ROOM_KEY_PREFIX + roomId);
         }
         releasePresence(fingerprint);
+        redisTemplate.delete(SESSION_NAME_PREFIX + fingerprint);
         pendingRequests.remove(fingerprint);
+    }
+
+    /**
+     * Broadcasts a PARTNER_LEFT event to the room BEFORE any Redis cleanup.
+     * Uses room_closed:{roomId} with setIfAbsent as an atomic lock:
+     *   - If this is the FIRST leave for this room → broadcast and set flag
+     *   - If flag already exists → another leave already broadcasted → skip
+     *
+     * This handles:
+     *   - Both users clicking Leave simultaneously
+     *   - Manual leave followed by WebSocket disconnect event
+     *   - Tab close / network drop (called from WebSocketDisconnectListener)
+     */
+    public void broadcastPartnerLeft(String fingerprint, String roomId) {
+        // Atomic guard: only the first caller broadcasts
+        Boolean isFirst = redisTemplate.opsForValue().setIfAbsent(
+                ROOM_CLOSED_PREFIX + roomId, fingerprint, 60, TimeUnit.SECONDS);
+
+        if (!Boolean.TRUE.equals(isFirst)) {
+            logger.info("[LEAVE] Room {} already closed, skipping duplicate broadcast for {}", roomId, fingerprint);
+            return;
+        }
+
+        // Look up display name
+        String displayName = null;
+        try {
+            displayName = redisTemplate.opsForValue().get(SESSION_NAME_PREFIX + fingerprint);
+        } catch (Exception ignored) { }
+
+        String leaveContent = (displayName != null && !displayName.isBlank())
+                ? displayName + " has left the chat"
+                : "Your chat partner has left";
+
+        ChatMessage leaveMessage = ChatMessage.builder()
+                .type(ChatMessage.MessageType.PARTNER_LEFT)
+                .sender(fingerprint)
+                .senderName(displayName)
+                .roomId(roomId)
+                .content(leaveContent)
+                .timestamp(System.currentTimeMillis())
+                .build();
+
+        messagingTemplate.convertAndSend("/topic/room/" + roomId, leaveMessage);
+        logger.info("[LEAVE] User {} left room {}. Broadcasting PARTNER_LEFT (name={})", fingerprint, roomId, displayName);
     }
 
     public boolean isActive(String fingerprint) {

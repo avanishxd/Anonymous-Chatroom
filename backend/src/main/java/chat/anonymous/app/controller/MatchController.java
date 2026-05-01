@@ -8,12 +8,14 @@ import chat.anonymous.app.service.SessionService;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.context.request.async.DeferredResult;
 
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 @RestController
 @RequestMapping("/api")
@@ -28,6 +30,12 @@ public class MatchController {
     @Autowired
     private SessionService sessionService;
 
+    @Autowired
+    private StringRedisTemplate redisTemplate;
+
+    private static final String SESSION_NAME_PREFIX = "session_name:";
+    private static final long SESSION_NAME_TTL_MINUTES = 30L;
+
     private final Timer matchmakingLatencyTimer;
 
     public MatchController(MeterRegistry meterRegistry) {
@@ -40,6 +48,17 @@ public class MatchController {
     public Object match(@RequestBody MatchRequest request) {
         String secureFingerprint = sessionService.secureFingerprintHash(request.getFingerprint());
         request.setFingerprint(secureFingerprint);
+
+        // Store display name in Redis (temporary, session-scoped)
+        String displayName = request.getDisplayName();
+        if (displayName != null && !displayName.isBlank()) {
+            String sanitized = displayName.trim();
+            if (sanitized.length() > 20) sanitized = sanitized.substring(0, 20);
+            redisTemplate.opsForValue().set(
+                    SESSION_NAME_PREFIX + secureFingerprint,
+                    sanitized,
+                    SESSION_NAME_TTL_MINUTES, TimeUnit.MINUTES);
+        }
 
         // Rate limit: max 3 matchmaking requests per minute per fingerprint.
         if (!rateLimiterService.isAllowed(secureFingerprint, "matchmaking", 3.0 / 60.0, 3)) {

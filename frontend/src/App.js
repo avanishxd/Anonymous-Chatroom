@@ -10,6 +10,7 @@ import BlockedPage from "./pages/BlockedPage";
 function App() {
   const [deviceHash, setDeviceHash] = useState("");
   const [sessionToken, setSessionToken] = useState("");
+  const [selfId, setSelfId] = useState("");  // HMAC'd fingerprint hash — matches msg.sender
   // Restore matchData from sessionStorage on load
   const [matchData, setMatchDataState] = useState(() => {
     try {
@@ -54,8 +55,9 @@ function App() {
         if (response.ok) {
           const data = await response.json();
           setSessionToken(data.sessionToken);
+          setSelfId(data.fingerprintHash || "");
           localStorage.setItem('sessionToken', data.sessionToken);
-          console.log("Secure session initialized");
+          console.log("Secure session initialized, selfId:", data.fingerprintHash);
         } else {
           console.error("Failed to initialize session");
           setIsBlocked(true);
@@ -114,6 +116,7 @@ function App() {
             <ChatPage
               matchData={matchData}
               fingerprint={deviceHash}
+              selfId={selfId}
               sessionToken={sessionToken}
               onLeave={() => setMatchData(null)}
             />

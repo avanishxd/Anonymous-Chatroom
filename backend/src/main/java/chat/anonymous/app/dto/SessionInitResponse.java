@@ -9,4 +9,5 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 public class SessionInitResponse {
     private String sessionToken;
+    private String fingerprintHash;
 }

@@ -7,4 +7,5 @@ public class MatchRequest {
     private String fingerprint;
     private String interest;
     private String recaptchaToken;
+    private String displayName;
 }

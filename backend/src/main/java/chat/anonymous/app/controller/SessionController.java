@@ -36,6 +36,6 @@ public class SessionController {
         }
         
         String token = sessionService.initializeSession(request.getFingerprintHash());
-        return ResponseEntity.ok(new SessionInitResponse(token));
+        return ResponseEntity.ok(new SessionInitResponse(token, secureFingerprintHash));
     }
 }

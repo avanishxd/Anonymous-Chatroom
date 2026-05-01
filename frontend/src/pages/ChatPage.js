@@ -2,42 +2,54 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Navigate } from 'react-router-dom';
 import { Client } from '@stomp/stompjs';
 import SockJS from 'sockjs-client';
-import { Send, LogOut, User, MessageSquare, Shield } from 'lucide-react';
+import { Send, LogOut, MessageSquare, Shield } from 'lucide-react';
 import './ChatPage.css';
 import { getApiBase } from '../utils/apiBase';
 
-const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
+/**
+ * ChatPage — Anonymous Chat UI
+ *
+ * IDENTITY RULES:
+ *   selfId       = HMAC'd fingerprint hash (matches msg.sender for own messages)
+ *   fingerprint  = raw device hash (used in API calls like /api/leave)
+ *   selfName     = name entered by current user (from matchData.selfName)
+ *   partnerName  = name received from partner's messages (msg.senderName where msg.sender !== selfId)
+ */
+const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => {
     const navigate = useNavigate();
     const [messages, setMessages] = useState([]);
     const [messageInput, setMessageInput] = useState('');
     const [connected, setConnected] = useState(false);
+    const [partnerLeft, setPartnerLeft] = useState(false);
+    const [partnerName, setPartnerName] = useState('Stranger');
     const stompClient = useRef(null);
     const messagesEndRef = useRef(null);
-    /** AI moderation may arrive before the CHAT row is appended; stash and merge when the message appears. */
     const pendingAnalysisRef = useRef({});
+    const hasPartnerLeftRef = useRef(false);  // dedup guard for PARTNER_LEFT events
+
+    // Self name — from the name modal before matchmaking
+    const selfName = matchData?.selfName || 'You';
 
     const scrollToBottom = () => {
         messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     };
 
     useEffect(() => {
-        if (messages.length > 0) {
-            scrollToBottom();
-        }
+        if (messages.length > 0) scrollToBottom();
     }, [messages]);
 
     useEffect(() => {
-        if (!matchData || !fingerprint) return;
+        if (!matchData || !fingerprint || !selfId) return;
+
+        console.log('[IDENTITY] selfId (HMAC hash):', selfId);
+        console.log('[IDENTITY] selfName:', selfName);
+        console.log('[IDENTITY] fingerprint (raw):', fingerprint);
 
         const apiBase = getApiBase();
         const client = new Client({
             webSocketFactory: () => new SockJS(`${apiBase}/ws`),
-            connectHeaders: {
-                sessionToken: sessionToken
-            },
-            debug: (str) => {
-                console.log(str);
-            },
+            connectHeaders: { sessionToken },
+            debug: (str) => console.log('[STOMP]', str),
             reconnectDelay: 5000,
             heartbeatIncoming: 10000,
             heartbeatOutgoing: 10000,
@@ -45,31 +57,62 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
 
         client.onConnect = async (frame) => {
             setConnected(true);
-            console.log('Connected: ' + frame);
+            console.log('[WS] Connected:', frame);
 
-            // Fetch chat history from Redis (supports reconnection within TTL window)
+            // Fetch chat history
             try {
-                const historyResponse = await fetch(`${apiBase}/api/chat/history/${matchData.roomId}`, {
-                    headers: {
-                        'X-Session-Token': sessionToken
-                    }
+                const res = await fetch(`${apiBase}/api/chat/history/${matchData.roomId}`, {
+                    headers: { 'X-Session-Token': sessionToken }
                 });
-                if (historyResponse.ok) {
-                    const history = await historyResponse.json();
+                if (res.ok) {
+                    const history = await res.json();
                     if (history.length > 0) {
                         setMessages(history);
-                        console.log(`Loaded ${history.length} messages from history`);
+                        console.log(`[WS] Loaded ${history.length} messages from history`);
+
+                        // Extract partner name from history
+                        const partnerMsg = history.find(m => m.sender !== selfId && m.senderName);
+                        if (partnerMsg) {
+                            console.log('[IDENTITY] Partner name from history:', partnerMsg.senderName);
+                            setPartnerName(partnerMsg.senderName);
+                        }
+
+                        // Check if partner already left
+                        const hasLeft = history.some(m =>
+                            (m.type === 'PARTNER_LEFT' || m.type === 'LEAVE') && m.sender !== selfId
+                        );
+                        if (hasLeft) setPartnerLeft(true);
                     }
                 }
             } catch (err) {
-                console.error('Failed to load chat history:', err);
+                console.error('[WS] Failed to load chat history:', err);
             }
 
-            // Subscribe to live messages
+            // ===== SUBSCRIBE TO ROOM MESSAGES =====
             client.subscribe(`/topic/room/${matchData.roomId}`, (message) => {
-                const receivedMessage = JSON.parse(message.body);
+                const received = JSON.parse(message.body);
+                console.log('[WS] Received message:', received);
+                console.log('[WS] SELF:', selfId, '| MSG SENDER:', received.sender, '| IS_SELF:', received.sender === selfId);
+
+                // Extract partner name from any message sent by non-self
+                if (received.sender !== selfId && received.senderName) {
+                    console.log('[IDENTITY] Setting partner name:', received.senderName);
+                    setPartnerName(received.senderName);
+                }
+
+                // Handle PARTNER_LEFT event — with dedup guard
+                if (received.type === 'PARTNER_LEFT' && received.sender !== selfId) {
+                    if (!hasPartnerLeftRef.current) {
+                        hasPartnerLeftRef.current = true;
+                        console.log('[WS] Received PARTNER_LEFT:', received);
+                        setPartnerLeft(true);
+                    } else {
+                        console.log('[WS] Ignoring duplicate PARTNER_LEFT event');
+                    }
+                }
+
                 setMessages((prev) => {
-                    let msg = receivedMessage;
+                    let msg = received;
                     const pend = pendingAnalysisRef.current[msg.id];
                     if (pend) {
                         msg = {
@@ -86,8 +129,10 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
                 });
             });
 
+            // ===== SUBSCRIBE TO REPUTATION UPDATES =====
             client.subscribe(`/topic/room/${matchData.roomId}/reputation`, (message) => {
                 const p = JSON.parse(message.body);
+                console.log('[WS] Reputation update:', p);
                 setMessages((prev) => {
                     const idx = prev.findIndex((m) => m.id === p.messageId);
                     if (idx === -1) {
@@ -96,20 +141,13 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
                     }
                     return prev.map((m) =>
                         m.id === p.messageId
-                            ? {
-                                ...m,
-                                toxicityScore: p.toxicity_score,
-                                sentiment: p.sentiment,
-                                intent: p.intent,
-                                confidence: p.confidence,
-                                flags: p.flags,
-                            }
+                            ? { ...m, toxicityScore: p.toxicity_score, sentiment: p.sentiment, intent: p.intent, confidence: p.confidence, flags: p.flags }
                             : m
                     );
                 });
             });
 
-            // Notify others that we've joined
+            // ===== SEND JOIN EVENT =====
             client.publish({
                 destination: `/app/chat/${matchData.roomId}/addUser`,
                 body: JSON.stringify({
@@ -121,64 +159,74 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
         };
 
         client.onStompError = (frame) => {
-            console.error('Broker reported error: ' + frame.headers['message']);
-            console.error('Additional details: ' + frame.body);
+            console.error('[WS] Broker error:', frame.headers['message']);
+            console.error('[WS] Details:', frame.body);
         };
 
-        client.onDisconnect = (frame) => {
+        client.onDisconnect = () => {
             setConnected(false);
-            console.warn('[WS] STOMP disconnected', frame);
+            console.warn('[WS] STOMP disconnected');
         };
 
-        client.onWebSocketError = (event) => {
-            console.error('[WS] WebSocket error', event);
-        };
-
-        client.onWebSocketClose = (event) => {
+        client.onWebSocketError = (event) => console.error('[WS] WebSocket error', event);
+        client.onWebSocketClose = () => {
             setConnected(false);
-            console.warn('[WS] WebSocket closed', event);
+            console.warn('[WS] WebSocket closed');
         };
 
         client.activate();
         stompClient.current = client;
 
         return () => {
-            if (stompClient.current) {
-                stompClient.current.deactivate();
-            }
+            if (stompClient.current) stompClient.current.deactivate();
         };
-    }, [matchData, fingerprint, sessionToken]);
+    }, [matchData, fingerprint, selfId, sessionToken, selfName]);
 
+    // ===== SEND CHAT MESSAGE =====
     const handleSendMessage = (e) => {
         e.preventDefault();
-        if (messageInput.trim() && connected) {
-            const chatMessage = {
-                sender: fingerprint,
-                content: messageInput,
-                type: 'CHAT',
-                roomId: matchData.roomId
-            };
-
+        if (messageInput.trim() && connected && !partnerLeft) {
             stompClient.current.publish({
                 destination: `/app/chat/${matchData.roomId}/sendMessage`,
-                body: JSON.stringify(chatMessage),
+                body: JSON.stringify({
+                    sender: fingerprint,
+                    content: messageInput,
+                    type: 'CHAT',
+                    roomId: matchData.roomId
+                }),
             });
             setMessageInput('');
         }
     };
 
+    // ===== LEAVE CHAT =====
     const handleLeaveChat = async () => {
         try {
-            // Notify backend that session is ending
+            // Call /api/leave FIRST — this broadcasts PARTNER_LEFT to remaining user
             await fetch(`${getApiBase()}/api/leave`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ fingerprint })
             });
         } catch (error) {
-            console.error("Error leaving session:", error);
+            console.error('[WS] Error leaving session:', error);
         }
-        // Clear matchData from sessionStorage
+        // Disconnect WebSocket after server has processed leave
+        if (stompClient.current) {
+            stompClient.current.deactivate();
+            stompClient.current = null;
+        }
+        if (onLeave) onLeave();
+        navigate('/');
+    };
+
+    // ===== CONTINUE (after partner left) — disconnect + go home =====
+    const handleContinue = () => {
+        // Disconnect WebSocket
+        if (stompClient.current) {
+            stompClient.current.deactivate();
+            stompClient.current = null;
+        }
         if (onLeave) onLeave();
         navigate('/');
     };
@@ -187,22 +235,27 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
         return <Navigate to="/" />;
     }
 
+    // Partner initials for avatar
+    const partnerInitial = partnerName.charAt(0).toUpperCase();
+
     return (
         <div className="chat-container">
-            {/* Header */}
+            {/* ====== HEADER — Partner profile + status ====== */}
             <header className="chat-header">
                 <div className="header-left">
-                    <div className="logo-icon">
-                        <Shield size={20} />
+                    <div className="header-avatar">
+                        <span className="header-avatar-initial">{partnerInitial}</span>
                     </div>
-                    <h1>Anonymous Room</h1>
-                    <span className="room-badge">{matchData.roomId.substring(0, 8)}</span>
+                    <div className="header-info">
+                        <h1 className="header-partner-name">{partnerName}</h1>
+                        <div className="header-status">
+                            <div className={`status-dot ${connected && !partnerLeft ? 'online' : 'offline'}`}></div>
+                            <span>{partnerLeft ? 'Disconnected' : connected ? 'Live Connection' : 'Connecting...'}</span>
+                        </div>
+                    </div>
                 </div>
                 <div className="header-right">
-                    <div className="status-indicator">
-                        <div className={`status-dot ${connected ? 'online' : 'offline'}`}></div>
-                        <span>{connected ? 'Live Connection' : 'Connecting...'}</span>
-                    </div>
+                    <span className="room-badge">{matchData.roomId.substring(0, 8)}</span>
                     <button className="leave-btn" onClick={handleLeaveChat}>
                         <LogOut size={18} />
                         <span>Leave</span>
@@ -210,7 +263,7 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
                 </div>
             </header>
 
-            {/* Messages Area */}
+            {/* ====== MESSAGES AREA ====== */}
             <main className="messages-area">
                 <div className="messages-list">
                     {messages.length === 0 && (
@@ -226,22 +279,32 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
                     )}
 
                     {messages.map((msg, index) => {
+                        // ===== SYSTEM: JOIN =====
                         if (msg.type === 'JOIN') {
+                            const isSelf = msg.sender === selfId;
+                            const name = isSelf ? selfName : (msg.senderName || 'Stranger');
                             return (
                                 <div key={msg.id || `join-${index}`} className="system-message">
-                                    <span>{msg.sender === fingerprint ? 'You joined the chat' : 'Partner joined the chat'}</span>
-                                </div>
-                            );
-                        }
-                        if (msg.type === 'LEAVE') {
-                            return (
-                                <div key={msg.id || `leave-${index}`} className="system-message">
-                                    <span>Partner has left the chat</span>
+                                    <span>{isSelf ? 'You joined the chat' : `${name} joined the chat`}</span>
                                 </div>
                             );
                         }
 
-                        const isMe = msg.sender === fingerprint;
+                        // ===== SYSTEM: PARTNER_LEFT / LEAVE =====
+                        if (msg.type === 'PARTNER_LEFT' || msg.type === 'LEAVE') {
+                            const name = msg.senderName || partnerName;
+                            return (
+                                <div key={msg.id || `leave-${index}`} className="system-message system-message-leave">
+                                    <span>{msg.content || `${name} has left the chat`}</span>
+                                </div>
+                            );
+                        }
+
+                        // ===== CHAT MESSAGE BUBBLE =====
+                        const isSelf = msg.sender === selfId;
+                        const displayName = isSelf ? selfName : (msg.senderName || partnerName);
+                        const displayInitial = displayName.charAt(0).toUpperCase();
+
                         const behavior =
                             msg.toxicityScore !== undefined && msg.toxicityScore !== null ? (
                                 <span
@@ -252,15 +315,18 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
                                     {`${Math.round(msg.toxicityScore * 100)}% toxic`}
                                 </span>
                             ) : null;
+
                         return (
-                            <div key={msg.id || `msg-${index}-${msg.timestamp}`} className={`message-wrapper ${isMe ? 'mine' : 'theirs'}`}>
-                                {!isMe && (
-                                    <div className="avatar partner-avatar">
-                                        <User size={16} />
+                            <div key={msg.id || `msg-${index}-${msg.timestamp}`} className={`message-wrapper ${isSelf ? 'self' : 'partner'}`}>
+                                {/* Partner avatar on left */}
+                                {!isSelf && (
+                                    <div className="msg-avatar msg-avatar-partner">
+                                        <span className="msg-avatar-initial">{displayInitial}</span>
                                     </div>
                                 )}
                                 <div className="message-content">
-                                    <div className="message-bubble">
+                                    <span className="sender-label">{displayName}</span>
+                                    <div className={`message-bubble ${isSelf ? 'bubble-self' : 'bubble-partner'}`}>
                                         {msg.content}
                                     </div>
                                     <div className="message-meta-row">
@@ -270,9 +336,10 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
                                         {behavior}
                                     </div>
                                 </div>
-                                {isMe && (
-                                    <div className="avatar my-avatar">
-                                        <User size={16} />
+                                {/* Self avatar on right */}
+                                {isSelf && (
+                                    <div className="msg-avatar msg-avatar-self">
+                                        <span className="msg-avatar-initial">{displayInitial}</span>
                                     </div>
                                 )}
                             </div>
@@ -282,17 +349,27 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
                 </div>
             </main>
 
-            {/* Footer / Input */}
+            {/* ====== PARTNER LEFT BANNER ====== */}
+            {partnerLeft && (
+                <div className="partner-left-banner">
+                    <span>{partnerName} has left the chat</span>
+                    <button className="find-new-btn" onClick={handleContinue}>
+                        Continue
+                    </button>
+                </div>
+            )}
+
+            {/* ====== FOOTER / INPUT ====== */}
             <footer className="chat-footer">
                 <form className="message-form" onSubmit={handleSendMessage}>
                     <input
                         type="text"
-                        placeholder="Type an anonymous message..."
+                        placeholder={partnerLeft ? "Chat ended — partner left" : "Type an anonymous message..."}
                         value={messageInput}
                         onChange={(e) => setMessageInput(e.target.value)}
-                        disabled={!connected}
+                        disabled={!connected || partnerLeft}
                     />
-                    <button type="submit" className="send-btn" disabled={!connected || !messageInput.trim()}>
+                    <button type="submit" className="send-btn" disabled={!connected || !messageInput.trim() || partnerLeft}>
                         <Send size={20} />
                     </button>
                 </form>
