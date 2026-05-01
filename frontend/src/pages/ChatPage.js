@@ -30,9 +30,8 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
         if (!matchData || !fingerprint) return;
 
         const apiBase = getApiBase();
-        const socket = new SockJS(`${apiBase}/ws`);
         const client = new Client({
-            webSocketFactory: () => socket,
+            webSocketFactory: () => new SockJS(`${apiBase}/ws`),
             connectHeaders: {
                 sessionToken: sessionToken
             },
@@ -40,8 +39,8 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
                 console.log(str);
             },
             reconnectDelay: 5000,
-            heartbeatIncoming: 4000,
-            heartbeatOutgoing: 4000,
+            heartbeatIncoming: 10000,
+            heartbeatOutgoing: 10000,
         });
 
         client.onConnect = async (frame) => {
@@ -124,6 +123,20 @@ const ChatPage = ({ matchData, fingerprint, sessionToken, onLeave }) => {
         client.onStompError = (frame) => {
             console.error('Broker reported error: ' + frame.headers['message']);
             console.error('Additional details: ' + frame.body);
+        };
+
+        client.onDisconnect = (frame) => {
+            setConnected(false);
+            console.warn('[WS] STOMP disconnected', frame);
+        };
+
+        client.onWebSocketError = (event) => {
+            console.error('[WS] WebSocket error', event);
+        };
+
+        client.onWebSocketClose = (event) => {
+            setConnected(false);
+            console.warn('[WS] WebSocket closed', event);
         };
 
         client.activate();

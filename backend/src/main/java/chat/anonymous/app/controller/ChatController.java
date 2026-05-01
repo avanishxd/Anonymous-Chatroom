@@ -4,29 +4,53 @@ import chat.anonymous.app.dto.ChatMessage;
 import chat.anonymous.app.service.ChatService;
 import chat.anonymous.app.service.RateLimiterService;
 import chat.anonymous.app.service.ReputationEngineService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.messaging.MessageDeliveryException;
 import org.springframework.messaging.handler.annotation.DestinationVariable;
 import org.springframework.messaging.handler.annotation.MessageMapping;
 import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.messaging.handler.annotation.SendTo;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Controller;
 
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 @Controller
 public class ChatController {
 
+    private static final Logger logger = LoggerFactory.getLogger(ChatController.class);
+
     private final ChatService chatService;
     private final RateLimiterService rateLimiterService;
     private final ReputationEngineService reputationEngineService;
+    private final SimpMessagingTemplate messagingTemplate;
+
+    /**
+     * Holds the first JOIN message per room until the second user arrives.
+     * This ensures both users see JOIN notifications simultaneously.
+     */
+    private final ConcurrentHashMap<String, ChatMessage> pendingJoins = new ConcurrentHashMap<>();
+
+    private final ScheduledExecutorService joinTimeoutScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "join-timeout-scheduler");
+        t.setDaemon(true);
+        return t;
+    });
 
     public ChatController(ChatService chatService,
                           RateLimiterService rateLimiterService,
-                          ReputationEngineService reputationEngineService) {
+                          ReputationEngineService reputationEngineService,
+                          SimpMessagingTemplate messagingTemplate) {
         this.chatService = chatService;
         this.rateLimiterService = rateLimiterService;
         this.reputationEngineService = reputationEngineService;
+        this.messagingTemplate = messagingTemplate;
     }
 
     @MessageMapping("/chat/{roomId}/sendMessage")
@@ -63,11 +87,16 @@ public class ChatController {
         return chatMessage;
     }
 
+    /**
+     * Synchronized join: holds the first user's JOIN until the second user arrives,
+     * then broadcasts both JOINs simultaneously so both users see each other join
+     * at the same time. A 10-second timeout ensures the first JOIN is released
+     * even if the partner never connects.
+     */
     @MessageMapping("/chat/{roomId}/addUser")
-    @SendTo("/topic/room/{roomId}")
-    public ChatMessage addUser(@DestinationVariable String roomId,
-                               @Payload ChatMessage chatMessage,
-                               SimpMessageHeaderAccessor headerAccessor) {
+    public void addUser(@DestinationVariable String roomId,
+                        @Payload ChatMessage chatMessage,
+                        SimpMessageHeaderAccessor headerAccessor) {
         String fingerprintHash = resolveFingerprintHash(headerAccessor);
 
         chatMessage.setSender(fingerprintHash);
@@ -77,7 +106,26 @@ public class ChatController {
 
         chatService.storeMessage(chatMessage);
 
-        return chatMessage;
+        // Attempt to claim the "first joiner" slot for this room.
+        ChatMessage firstJoin = pendingJoins.putIfAbsent(roomId, chatMessage);
+
+        if (firstJoin == null) {
+            // We ARE the first joiner — schedule a timeout fallback.
+            logger.info("[JOIN] First user joined room={} user={}, waiting for partner", roomId, fingerprintHash);
+            joinTimeoutScheduler.schedule(() -> {
+                ChatMessage expired = pendingJoins.remove(roomId);
+                if (expired != null) {
+                    logger.info("[JOIN] Timeout — broadcasting solo join for room={}", roomId);
+                    messagingTemplate.convertAndSend("/topic/room/" + roomId, expired);
+                }
+            }, 10, TimeUnit.SECONDS);
+        } else {
+            // We are the second joiner — remove the pending entry and broadcast both.
+            pendingJoins.remove(roomId);
+            logger.info("[JOIN] Second user joined room={} user={}, broadcasting both JOINs", roomId, fingerprintHash);
+            messagingTemplate.convertAndSend("/topic/room/" + roomId, firstJoin);
+            messagingTemplate.convertAndSend("/topic/room/" + roomId, chatMessage);
+        }
     }
 
     private String resolveFingerprintHash(SimpMessageHeaderAccessor headerAccessor) {

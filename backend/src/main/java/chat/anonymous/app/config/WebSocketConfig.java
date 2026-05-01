@@ -1,8 +1,11 @@
 package chat.anonymous.app.config;
 
 import chat.anonymous.app.service.SessionService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
@@ -13,9 +16,17 @@ import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.messaging.support.MessageHeaderAccessor;
 import org.springframework.messaging.MessageDeliveryException;
+import org.springframework.scheduling.TaskScheduler;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.WebSocketHandler;
+import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
+import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
+import org.springframework.web.socket.handler.WebSocketHandlerDecorator;
+import org.springframework.web.socket.handler.WebSocketHandlerDecoratorFactory;
 
 import java.util.Arrays;
 import java.util.List;
@@ -25,16 +36,29 @@ import java.util.Map;
 @EnableWebSocketMessageBroker
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
+    private static final Logger logger = LoggerFactory.getLogger(WebSocketConfig.class);
+
     @Value("${app.cors.allowed-origins:http://localhost:3000}")
     private String allowedOrigins;
 
     @Autowired
     private SessionService sessionService;
 
+    @Bean
+    public TaskScheduler heartbeatScheduler() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(1);
+        scheduler.setThreadNamePrefix("ws-heartbeat-");
+        scheduler.initialize();
+        return scheduler;
+    }
+
     @Override
     public void configureMessageBroker(@org.springframework.lang.NonNull MessageBrokerRegistry config) {
         // Enable a simple memory-based message broker with prefix /topic
-        config.enableSimpleBroker("/topic");
+        config.enableSimpleBroker("/topic")
+              .setHeartbeatValue(new long[]{10000, 10000})
+              .setTaskScheduler(heartbeatScheduler());
         // Application destination prefix for messages sent to the server (@MessageMapping)
         config.setApplicationDestinationPrefixes("/app");
     }
@@ -53,6 +77,42 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
         registry.addEndpoint("/ws")
                 .setAllowedOriginPatterns(patterns)
                 .withSockJS();
+    }
+
+    @Override
+    public void configureWebSocketTransport(WebSocketTransportRegistration registry) {
+        registry.setMessageSizeLimit(128 * 1024);     // 128KB
+        registry.setSendBufferSizeLimit(512 * 1024);  // 512KB
+        registry.setSendTimeLimit(20 * 1000);          // 20s
+
+        registry.addDecoratorFactory(new WebSocketHandlerDecoratorFactory() {
+            @Override
+            public WebSocketHandler decorate(WebSocketHandler handler) {
+                return new WebSocketHandlerDecorator(handler) {
+                    @Override
+                    public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+                        logger.info("[WS] Session CONNECTED id={} remote={}", session.getId(),
+                                session.getRemoteAddress());
+                        super.afterConnectionEstablished(session);
+                    }
+
+                    @Override
+                    public void afterConnectionClosed(WebSocketSession session, CloseStatus closeStatus)
+                            throws Exception {
+                        logger.warn("[WS] Session DISCONNECTED id={} status={}", session.getId(), closeStatus);
+                        super.afterConnectionClosed(session, closeStatus);
+                    }
+
+                    @Override
+                    public void handleTransportError(WebSocketSession session, Throwable exception)
+                            throws Exception {
+                        logger.error("[WS] Transport ERROR id={} error={}", session.getId(),
+                                exception.getMessage());
+                        super.handleTransportError(session, exception);
+                    }
+                };
+            }
+        });
     }
 
     @Override
