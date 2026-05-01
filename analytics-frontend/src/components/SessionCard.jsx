@@ -1,4 +1,15 @@
 export default function SessionCard({ session, onClick }) {
+  const nameA = session.nameA;
+  const nameB = session.nameB;
+
+  // Show "Name (hash)" if name available, otherwise just hash
+  const labelA = nameA
+    ? `${nameA} (${session.userA?.substring(0, 6)}…)`
+    : session.userA;
+  const labelB = nameB
+    ? `${nameB} (${session.userB?.substring(0, 6)}…)`
+    : session.userB;
+
   return (
     <div
       onClick={() => onClick(session.sessionId)}
@@ -14,7 +25,12 @@ export default function SessionCard({ session, onClick }) {
       </div>
       <div className="text-xs text-zinc-400 space-y-1">
         <p>Interest: <span className="text-zinc-300">{session.interest}</span></p>
-        <p className="truncate">Users: <span className="text-zinc-300 font-mono" title={`${session.userA} ↔ ${session.userB}`}>{session.userA} ↔ {session.userB}</span></p>
+        <p className="truncate">
+          Users:{' '}
+          <span className="text-zinc-300" title={`${session.userA} ↔ ${session.userB}`}>
+            {labelA} ↔ {labelB}
+          </span>
+        </p>
       </div>
     </div>
   );

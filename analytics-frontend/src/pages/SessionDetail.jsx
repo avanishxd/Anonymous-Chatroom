@@ -60,21 +60,49 @@ export default function SessionDetail() {
 
         {detail && detail.users && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {detail.users.map((user, idx) => (
-              <div key={user.fingerprintHash} className="bg-zinc-900/60 border border-white/10 rounded-2xl p-8">
-                <div className="flex items-center gap-3 mb-6">
-                  <div className={`w-10 h-10 rounded-full flex items-center justify-center text-lg font-bold ${idx === 0 ? 'bg-sky-500/20 text-sky-400' : 'bg-violet-500/20 text-violet-400'}`}>
-                    {idx === 0 ? 'A' : 'B'}
-                  </div>
-                  <div>
-                    <p className="text-sm font-semibold text-white">User {idx === 0 ? 'A' : 'B'}</p>
-                    <p className="text-xs font-mono text-zinc-500 break-all">{user.fingerprintHash}</p>
-                  </div>
-                </div>
+            {detail.users.map((user, idx) => {
+              const label = idx === 0 ? 'A' : 'B';
+              const colorClass = idx === 0
+                ? 'bg-sky-500/20 text-sky-400'
+                : 'bg-violet-500/20 text-violet-400';
+              const displayName = user.displayName;
+              const initial = displayName
+                ? displayName.charAt(0).toUpperCase()
+                : label;
 
-                <ReputationBadge trustScore={user.trustScore} />
-              </div>
-            ))}
+              return (
+                <div key={user.fingerprintHash} className="bg-zinc-900/60 border border-white/10 rounded-2xl p-8">
+                  <div className="flex items-center gap-3 mb-4">
+                    <div className={`w-10 h-10 rounded-full flex items-center justify-center text-lg font-bold ${colorClass}`}>
+                      {initial}
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-semibold text-white">
+                          User {label}
+                        </p>
+                        {displayName && (
+                          <span className="text-xs font-medium bg-emerald-500/15 text-emerald-400 px-2 py-0.5 rounded-full">
+                            {displayName}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs font-mono text-zinc-500 break-all mt-1">{user.fingerprintHash}</p>
+                    </div>
+                  </div>
+
+                  {/* Display name banner */}
+                  {displayName && (
+                    <div className="mb-4 bg-white/5 border border-white/10 rounded-lg px-4 py-2.5 flex items-center gap-2">
+                      <span className="text-zinc-400 text-xs">Display Name:</span>
+                      <span className="text-white font-medium text-sm">{displayName}</span>
+                    </div>
+                  )}
+
+                  <ReputationBadge trustScore={user.trustScore} />
+                </div>
+              );
+            })}
           </div>
         )}
       </main>

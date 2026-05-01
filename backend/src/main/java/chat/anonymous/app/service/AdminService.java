@@ -70,10 +70,17 @@ public class AdminService {
                         objectMapper.getTypeFactory().constructCollectionType(List.class, String.class));
 
                 Long ttl = redisTemplate.getExpire(key);
+
+                // Look up display names from Redis
+                String nameA = users.size() > 0 ? lookupSessionName(users.get(0)) : null;
+                String nameB = users.size() > 1 ? lookupSessionName(users.get(1)) : null;
+
                 Map<String, Object> session = new LinkedHashMap<>();
                 session.put("sessionId", roomId);
                 session.put("userA", users.size() > 0 ? users.get(0) : null);
                 session.put("userB", users.size() > 1 ? users.get(1) : null);
+                session.put("nameA", nameA);
+                session.put("nameB", nameB);
                 session.put("interest", resolveInterest(roomId));
                 session.put("createdAt", estimateCreatedAt(ttl));
                 session.put("status", "ACTIVE");
@@ -100,10 +107,13 @@ public class AdminService {
             List<Map<String, Object>> userDetails = new ArrayList<>();
             for (String fp : users) {
                 int trust = reputationEngineService.getTrustScore(fp);
-                userDetails.add(Map.of(
-                        "fingerprintHash", fp,
-                        "trustScore", trust
-                ));
+                String displayName = lookupSessionName(fp);
+
+                Map<String, Object> userInfo = new LinkedHashMap<>();
+                userInfo.put("fingerprintHash", fp);
+                userInfo.put("displayName", displayName);
+                userInfo.put("trustScore", trust);
+                userDetails.add(userInfo);
             }
 
             Map<String, Object> result = new LinkedHashMap<>();
@@ -278,5 +288,17 @@ public class AdminService {
 
     private String maskFingerprint(String fp) {
         return fp;
+    }
+
+    /**
+     * Look up the temporary display name for a user from Redis.
+     * Returns null if the session has ended or no name was set.
+     */
+    private String lookupSessionName(String fingerprintHash) {
+        try {
+            return redisTemplate.opsForValue().get("session_name:" + fingerprintHash);
+        } catch (Exception e) {
+            return null;
+        }
     }
 }
