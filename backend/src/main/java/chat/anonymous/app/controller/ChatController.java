@@ -16,6 +16,7 @@ import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Controller;
 
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -39,6 +40,13 @@ public class ChatController {
      * This ensures both users see JOIN notifications simultaneously.
      */
     private final ConcurrentHashMap<String, ChatMessage> pendingJoins = new ConcurrentHashMap<>();
+
+    /**
+     * Tracks rooms where at least one second user has ever connected.
+     * Prevents the solo-join timeout from firing if a second user joined and
+     * then quickly disconnected (Cloudflare/WebSocket instability false positive).
+     */
+    private final Set<String> roomsWithSecondUser = ConcurrentHashMap.newKeySet();
 
     private final ScheduledExecutorService joinTimeoutScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "join-timeout-scheduler");
@@ -120,14 +128,23 @@ public class ChatController {
             // We ARE the first joiner — schedule a timeout fallback.
             logger.info("[JOIN] First user joined room={} user={}, waiting for partner", roomId, fingerprintHash);
             joinTimeoutScheduler.schedule(() -> {
+                // Only fire the solo-join timeout if a second user NEVER connected.
+                // This prevents a false-positive broadcast when the second user briefly
+                // connected and then disconnected (e.g. Cloudflare WS instability).
+                if (roomsWithSecondUser.contains(roomId)) {
+                    logger.info("[JOIN] Timeout skipped — second user had connected at least once in room={}", roomId);
+                    pendingJoins.remove(roomId); // clean up stale entry
+                    return;
+                }
                 ChatMessage expired = pendingJoins.remove(roomId);
                 if (expired != null) {
-                    logger.info("[JOIN] Timeout — broadcasting solo join for room={}", roomId);
+                    logger.info("[JOIN] Timeout — broadcasting solo join for room={} (no second user ever connected)", roomId);
                     messagingTemplate.convertAndSend("/topic/room/" + roomId, expired);
                 }
             }, 10, TimeUnit.SECONDS);
         } else {
-            // We are the second joiner — remove the pending entry and broadcast both.
+            // We are the second joiner — mark that a second user connected for this room.
+            roomsWithSecondUser.add(roomId);
             pendingJoins.remove(roomId);
             logger.info("[JOIN] Second user joined room={} user={}, broadcasting both JOINs", roomId, fingerprintHash);
             messagingTemplate.convertAndSend("/topic/room/" + roomId, firstJoin);

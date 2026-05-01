@@ -18,3 +18,15 @@ export function getApiBase() {
   }
   return "http://localhost:8080";
 }
+
+/**
+ * WebSocket origin for native WebSocket connections.
+ * Converts http:// to ws:// and https:// to wss://.
+ */
+export function getWsBase() {
+  const httpBase = getApiBase();
+  if (httpBase.startsWith("https://")) {
+    return httpBase.replace("https://", "wss://");
+  }
+  return httpBase.replace("http://", "ws://");
+}

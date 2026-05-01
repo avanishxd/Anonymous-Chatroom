@@ -1,10 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Navigate } from 'react-router-dom';
 import { Client } from '@stomp/stompjs';
-import SockJS from 'sockjs-client';
 import { Send, LogOut, MessageSquare, Shield } from 'lucide-react';
 import './ChatPage.css';
-import { getApiBase } from '../utils/apiBase';
+import { getApiBase, getWsBase } from '../utils/apiBase';
 
 /**
  * ChatPage — Anonymous Chat UI
@@ -46,8 +45,9 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
         console.log('[IDENTITY] fingerprint (raw):', fingerprint);
 
         const apiBase = getApiBase();
+        const wsBase = getWsBase();
         const client = new Client({
-            webSocketFactory: () => new SockJS(`${apiBase}/ws`),
+            webSocketFactory: () => new WebSocket(`${wsBase}/ws`),
             connectHeaders: { sessionToken },
             debug: (str) => console.log('[STOMP]', str),
             reconnectDelay: 5000,
@@ -58,6 +58,9 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
         client.onConnect = async (frame) => {
             setConnected(true);
             console.log('[WS] Connected:', frame);
+            if (client.webSocket) {
+                console.log("WS state:", client.webSocket.readyState);
+            }
 
             // Fetch chat history
             try {
@@ -166,12 +169,18 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
         client.onDisconnect = () => {
             setConnected(false);
             console.warn('[WS] STOMP disconnected');
+            if (client.webSocket) {
+                console.log("WS state on disconnect:", client.webSocket.readyState);
+            }
         };
 
         client.onWebSocketError = (event) => console.error('[WS] WebSocket error', event);
         client.onWebSocketClose = () => {
             setConnected(false);
             console.warn('[WS] WebSocket closed');
+            if (client.webSocket) {
+                console.log("WS state on close:", client.webSocket.readyState);
+            }
         };
 
         client.activate();

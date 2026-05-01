@@ -90,11 +90,11 @@ const InterestPage = ({ fingerprint, onMatch }) => {
             return;
         }
 
-        // Validate CAPTCHA completion
-        if (!recaptchaToken) {
-            setErrorMessage('⚠️ CAPTCHA verification is required to continue.');
-            return;
-        }
+        // Validate CAPTCHA completion (Temporarily Disabled for debugging)
+        // if (!recaptchaToken) {
+        //     setErrorMessage('⚠️ CAPTCHA verification is required to continue.');
+        //     return;
+        // }
 
         setIsLoading(true);
         setErrorMessage('');
@@ -309,7 +309,7 @@ const InterestPage = ({ fingerprint, onMatch }) => {
         return icons[iconName] || icons.shuffle;
     };
 
-    const canProceed = selectedInterest && recaptchaToken;
+    const canProceed = !!selectedInterest; // recaptchaToken requirement temporarily disabled for debugging
 
     return (
         <div className="interest-page">

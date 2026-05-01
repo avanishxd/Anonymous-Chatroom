@@ -65,8 +65,8 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void registerStompEndpoints(@org.springframework.lang.NonNull StompEndpointRegistry registry) {
-        // Register the endpoint that clients will use to connect to the WebSocket server
-        // Using SockJS as a fallback for browsers that don't support WebSocket
+        // Register the STOMP-over-WebSocket endpoint (pure WebSocket, no SockJS fallback).
+        // SockJS XHR streaming is killed by Cloudflare — use native WebSocket only.
         String[] patterns = Arrays.stream(allowedOrigins.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
@@ -75,8 +75,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
             patterns = new String[] {"http://localhost:3000"};
         }
         registry.addEndpoint("/ws")
-                .setAllowedOriginPatterns(patterns)
-                .withSockJS();
+                .setAllowedOriginPatterns(patterns);
     }
 
     @Override
@@ -91,23 +90,21 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
                 return new WebSocketHandlerDecorator(handler) {
                     @Override
                     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
-                        logger.info("[WS] Session CONNECTED id={} remote={}", session.getId(),
-                                session.getRemoteAddress());
+                        logger.info("WS CONNECT: {}", session.getId());
                         super.afterConnectionEstablished(session);
                     }
 
                     @Override
                     public void afterConnectionClosed(WebSocketSession session, CloseStatus closeStatus)
                             throws Exception {
-                        logger.warn("[WS] Session DISCONNECTED id={} status={}", session.getId(), closeStatus);
+                        logger.warn("WS DISCONNECT: {}", session.getId());
                         super.afterConnectionClosed(session, closeStatus);
                     }
 
                     @Override
                     public void handleTransportError(WebSocketSession session, Throwable exception)
                             throws Exception {
-                        logger.error("[WS] Transport ERROR id={} error={}", session.getId(),
-                                exception.getMessage());
+                        logger.error("WS TRANSPORT ERROR: {}", session.getId());
                         super.handleTransportError(session, exception);
                     }
                 };
