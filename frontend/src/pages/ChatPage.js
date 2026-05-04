@@ -20,6 +20,8 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
     const [messages, setMessages] = useState([]);
     const [messageInput, setMessageInput] = useState('');
     const [connected, setConnected] = useState(false);
+    const [matchStatusChecked, setMatchStatusChecked] = useState(false);
+    const [matchStatusActive, setMatchStatusActive] = useState(false);
     const [partnerLeft, setPartnerLeft] = useState(false);
     const [partnerName, setPartnerName] = useState('Stranger');
     const stompClient = useRef(null);
@@ -39,6 +41,52 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
     }, [messages]);
 
     useEffect(() => {
+        let cancelled = false;
+        const validateMatchStatus = async () => {
+            if (!matchData || !fingerprint) {
+                if (!cancelled) {
+                    setMatchStatusChecked(true);
+                    setMatchStatusActive(false);
+                }
+                return;
+            }
+            try {
+                const response = await fetch(
+                    `${getApiBase()}/api/match/status?fingerprint=${encodeURIComponent(fingerprint)}`
+                );
+                if (!response.ok) {
+                    if (!cancelled) {
+                        setMatchStatusChecked(true);
+                        setMatchStatusActive(false);
+                    }
+                    navigate('/');
+                    return;
+                }
+                const data = await response.json();
+                const active = data.status === 'ACTIVE' && data.roomId === matchData.roomId;
+                if (!cancelled) {
+                    setMatchStatusActive(active);
+                    setMatchStatusChecked(true);
+                }
+                if (!active) {
+                    navigate('/');
+                }
+            } catch (error) {
+                if (!cancelled) {
+                    setMatchStatusChecked(true);
+                    setMatchStatusActive(false);
+                }
+                navigate('/');
+            }
+        };
+        validateMatchStatus();
+        return () => {
+            cancelled = true;
+        };
+    }, [matchData, fingerprint, navigate]);
+
+    useEffect(() => {
+        if (!matchStatusChecked || !matchStatusActive) return;
         if (!matchData || !fingerprint || !selfId) return;
 
         let useFallback = false;
@@ -211,7 +259,7 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
         return () => {
             if (stompClient.current) stompClient.current.deactivate();
         };
-    }, [matchData, fingerprint, selfId, sessionToken, selfName]);
+    }, [matchData, fingerprint, selfId, sessionToken, selfName, matchStatusChecked, matchStatusActive]);
 
     // ===== SEND CHAT MESSAGE =====
     const handleSendMessage = (e) => {
@@ -263,6 +311,13 @@ const ChatPage = ({ matchData, fingerprint, selfId, sessionToken, onLeave }) => 
     };
 
     if (!matchData) {
+        return <Navigate to="/" />;
+    }
+
+    if (!matchStatusChecked) {
+        return null;
+    }
+    if (!matchStatusActive) {
         return <Navigate to="/" />;
     }
 

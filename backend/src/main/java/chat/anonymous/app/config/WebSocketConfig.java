@@ -89,6 +89,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
                     @Override
                     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
                         logger.info("WS CONNECT: {}", session.getId());
+                        logger.info("[WS CONNECT] session={}", session.getId());
                         super.afterConnectionEstablished(session);
                     }
 
@@ -96,6 +97,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
                     public void afterConnectionClosed(WebSocketSession session, CloseStatus closeStatus)
                             throws Exception {
                         logger.warn("WS DISCONNECT: {}", session.getId());
+                        logger.warn("[WS DISCONNECT] session={}", session.getId());
                         super.afterConnectionClosed(session, closeStatus);
                     }
 

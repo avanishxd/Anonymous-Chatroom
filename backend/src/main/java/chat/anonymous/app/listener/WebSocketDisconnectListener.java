@@ -64,9 +64,9 @@ public class WebSocketDisconnectListener {
             return;
         }
 
-        // Delegate to the same broadcastPartnerLeft used by /api/leave.
-        // The atomic room_closed guard inside prevents duplicate events.
-        logger.info("[WS-DISCONNECT] Triggering PARTNER_LEFT for room={} user={}", roomId, fingerprintHash);
-        matchService.broadcastPartnerLeft(fingerprintHash, roomId);
+        // Reuse authoritative leave flow so disconnect path performs:
+        // PARTNER_LEFT broadcast + room/session cleanup (guarded against duplicates).
+        logger.info("[WS-DISCONNECT] Triggering leaveSession for room={} user={}", roomId, fingerprintHash);
+        matchService.leaveSession(fingerprintHash);
     }
 }

@@ -106,4 +106,46 @@ public class MatchController {
                 "active", isActive,
                 "sessionId", sessionId != null ? sessionId : ""));
     }
+
+    @PostMapping("/match/ack")
+    public ResponseEntity<Map<String, Object>> acknowledgeMatch(@RequestBody Map<String, String> request) {
+        String fingerprint = request.get("fingerprint");
+        String roomId = request.get("roomId");
+        if (fingerprint == null || fingerprint.isBlank() || roomId == null || roomId.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "status", "error",
+                    "message", "fingerprint and roomId are required"
+            ));
+        }
+        String secureFingerprint = sessionService.secureFingerprintHash(fingerprint);
+        boolean ok = matchService.acknowledgeMatch(secureFingerprint, roomId);
+        if (!ok) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
+                    "status", "error",
+                    "message", "Unable to acknowledge match"
+            ));
+        }
+        MatchService.MatchRecoveryStatus status = matchService.getMatchStatus(secureFingerprint);
+        return ResponseEntity.ok(Map.of(
+                "status", "success",
+                "roomId", status.roomId,
+                "matchStatus", status.status
+        ));
+    }
+
+    @GetMapping("/match/status")
+    public ResponseEntity<Map<String, Object>> getMatchStatus(@RequestParam("fingerprint") String fingerprint) {
+        if (fingerprint == null || fingerprint.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "status", "error",
+                    "message", "fingerprint is required"
+            ));
+        }
+        String secureFingerprint = sessionService.secureFingerprintHash(fingerprint);
+        MatchService.MatchRecoveryStatus status = matchService.getMatchStatus(secureFingerprint);
+        return ResponseEntity.ok(Map.of(
+                "roomId", status.roomId != null ? status.roomId : "",
+                "status", status.status != null ? status.status : ""
+        ));
+    }
 }

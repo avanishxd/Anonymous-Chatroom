@@ -239,6 +239,48 @@ const InterestPage = ({ fingerprint, onMatch }) => {
                 updateStepStatus('matchFound', 'in-progress');
                 await new Promise(resolve => setTimeout(resolve, 500));
 
+                const ackResponse = await fetch(`${getApiBase()}/api/match/ack`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        fingerprint,
+                        roomId: data.roomId
+                    }),
+                });
+                const ackData = await ackResponse.json();
+                if (!ackResponse.ok) {
+                    updateStepStatus('matchFound', 'failed');
+                    setErrorMessage(ackData.message || '❌ Unable to confirm match. Please retry.');
+                    setIsLoading(false);
+                    return;
+                }
+
+                const waitUntil = Date.now() + 10000;
+                let isActive = false;
+                while (Date.now() < waitUntil) {
+                    const statusResponse = await fetch(
+                        `${getApiBase()}/api/match/status?fingerprint=${encodeURIComponent(fingerprint)}`
+                    );
+                    if (statusResponse.ok) {
+                        const statusData = await statusResponse.json();
+                        if (statusData.status === 'ACTIVE' && statusData.roomId === (ackData.roomId || data.roomId)) {
+                            isActive = true;
+                            break;
+                        }
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 500));
+                }
+
+                if (!isActive) {
+                    updateStepStatus('matchFound', 'failed');
+                    setErrorMessage('❌ Match failed to activate. Please try again.');
+                    setIsLoading(false);
+                    setTimeout(() => navigate('/'), 1200);
+                    return;
+                }
+
                 updateStepStatus('matchFound', 'completed');
                 setCurrentProgress(100);
 
@@ -246,7 +288,7 @@ const InterestPage = ({ fingerprint, onMatch }) => {
                 await new Promise(resolve => setTimeout(resolve, 800));
 
                 // Navigate to chat — include selfName in matchData
-                onMatch({ ...data, selfName: displayName.trim() });
+                onMatch({ ...data, roomId: ackData.roomId || data.roomId, selfName: displayName.trim() });
                 navigate('/chat');
             } else {
                 updateStepStatus('matchFound', 'failed');

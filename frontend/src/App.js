@@ -58,6 +58,14 @@ function App() {
           setSelfId(data.fingerprintHash || "");
           localStorage.setItem('sessionToken', data.sessionToken);
           console.log("[IDENTITY] secure selfId:", data.fingerprintHash);
+
+          const recoveryResponse = await fetch(`${apiBase}/api/match/status?fingerprint=${encodeURIComponent(hash)}`);
+          if (recoveryResponse.ok) {
+            const recoveryData = await recoveryResponse.json();
+            if (recoveryData.status === 'ACTIVE' && recoveryData.roomId) {
+              setMatchData({ roomId: recoveryData.roomId, matched: true, selfName: 'You' });
+            }
+          }
         } else {
           console.error("Failed to initialize session");
           setIsBlocked(true);
@@ -71,7 +79,7 @@ function App() {
     }
 
     initDevice();
-  }, []);
+  }, [setMatchData]);
 
   if (loading || !deviceHash || (!sessionToken && !isBlocked)) {
     return (
