@@ -338,10 +338,36 @@ class _ChatPageState extends State<ChatPage> {
                             ),
                             if (msg.toxicityScore != null) ...[
                               const SizedBox(width: 8),
-                              Icon(
-                                msg.toxicityScore! >= 0.8 ? LucideIcons.alertTriangle : (msg.toxicityScore! >= 0.4 ? LucideIcons.info : LucideIcons.checkCircle),
-                                size: 10,
-                                color: msg.toxicityScore! >= 0.8 ? Colors.redAccent : (msg.toxicityScore! >= 0.4 ? Colors.orange : Colors.green),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: msg.toxicityScore! >= 0.8
+                                      ? Colors.redAccent.withOpacity(0.2)
+                                      : msg.toxicityScore! >= 0.4
+                                          ? Colors.orange.withOpacity(0.2)
+                                          : Colors.green.withOpacity(0.2),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: msg.toxicityScore! >= 0.8
+                                        ? Colors.redAccent.withOpacity(0.5)
+                                        : msg.toxicityScore! >= 0.4
+                                            ? Colors.orange.withOpacity(0.5)
+                                            : Colors.green.withOpacity(0.5),
+                                    width: 1,
+                                  ),
+                                ),
+                                child: Text(
+                                  '${(msg.toxicityScore! * 100).round()}% toxic',
+                                  style: TextStyle(
+                                    color: msg.toxicityScore! >= 0.8
+                                        ? Colors.redAccent
+                                        : msg.toxicityScore! >= 0.4
+                                            ? Colors.orange
+                                            : Colors.green,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
                               ),
                             ]
                           ],
