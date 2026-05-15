@@ -21,6 +21,13 @@ class Settings(BaseSettings):
     redis_port: int = Field(default=6379, validation_alias="REPUTATION_REDIS_PORT")
     redis_db: int = Field(default=0, validation_alias="REPUTATION_REDIS_DB")
     ai_result_ttl_seconds: int = Field(default=600, validation_alias="REPUTATION_AI_RESULT_TTL_SECONDS")
+    behavior_history_ttl_seconds: int = Field(
+        default=86400, validation_alias="BEHAVIOR_HISTORY_TTL_SECONDS"
+    )
+
+    deepseek_enabled: bool = Field(default=False, validation_alias="DEEPSEEK_ENABLED")
+    deepseek_api_key: str = Field(default="", validation_alias="DEEPSEEK_API_KEY")
+    deepseek_model: str = Field(default="deepseek-chat", validation_alias="DEEPSEEK_MODEL")
 
 
 @lru_cache
